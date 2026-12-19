@@ -33,7 +33,10 @@ if not defined HAS_CHANGES if "%LOCAL_HEAD%"=="%REMOTE_HEAD%" (
 
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts/bump-release-version.ps1"
 if errorlevel 1 exit /b 1
-for /f "tokens=2 delims='" %%V in ('findstr /C:"versionName" app/build.gradle') do set "APP_VERSION=%%V"
+powershell -NoProfile -Command "$m = [regex]::Match([IO.File]::ReadAllText('app/build.gradle'), '(?m)^[ ]*versionName[ ]+''([^'']+)'''); if ($m.Success) { $m.Groups[1].Value } else { exit 1 }" > "%TEMP%\series-ticker-version.txt"
+if errorlevel 1 exit /b 1
+set /p "APP_VERSION="<"%TEMP%\series-ticker-version.txt"
+del "%TEMP%\series-ticker-version.txt"
 if not defined APP_VERSION (
   echo Could not read the new app version.
   exit /b 1
