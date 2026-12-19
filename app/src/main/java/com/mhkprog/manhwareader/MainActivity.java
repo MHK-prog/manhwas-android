@@ -5635,22 +5635,31 @@ public final class MainActivity extends Activity {
     }
 
     private void showManhwaJsonImportPreview(ManhwaJsonData data, CoverDownloadTarget target) {
-        StringBuilder preview = new StringBuilder();
-        if (data.hasTitle) appendPreviewLine(preview, contentTitleLabel(), data.title.isEmpty() ? "خالی" : data.title);
-        if (data.hasDescription) appendPreviewLine(preview, "توضیحات", shortManhwaPreview(data.description));
-        if (data.hasCoverUrl) appendPreviewLine(preview, "نشانی جلد", data.coverUrl.isEmpty() ? "خالی" : shortManhwaPreview(data.coverUrl));
-        if (target.anime && data.hasSeasons) appendPreviewLine(preview, "فصل‌ها", data.validSeasons
-                ? shortManhwaPreview(formatAnimeSeasonRanges(data.seasons)) : "ساختار نامعتبر");
-        if (data.hasGenres) appendPreviewLine(preview, "ژانرها", data.genres.isEmpty()
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(14), dp(10), dp(14), dp(10));
+        if (data.hasTitle) addJsonPreviewField(fields, contentTitleLabel(), data.title.isEmpty() ? "خالی" : data.title);
+        if (data.hasDescription) addJsonPreviewField(fields, "توضیحات", data.description.isEmpty() ? "خالی" : data.description);
+        if (data.hasCoverUrl) addJsonPreviewField(fields, "نشانی جلد", data.coverUrl.isEmpty() ? "خالی" : data.coverUrl);
+        if (target.anime && data.hasSeasons) addJsonPreviewField(fields, "فصل‌ها", data.validSeasons
+                ? formatAnimeSeasonRanges(data.seasons) : "ساختار نامعتبر");
+        if (data.hasGenres) addJsonPreviewField(fields, "ژانرها", data.genres.isEmpty()
                 ? "خالی" : android.text.TextUtils.join("، ", data.genres));
-        if (data.hasUnitCount) appendPreviewLine(preview, "تعداد " + contentUnitPlural(), target.isNew
+        if (data.hasUnitCount) addJsonPreviewField(fields, "تعداد " + contentUnitPlural(), target.isNew
                 ? (data.unitCount > 0 ? Integer.toString(data.unitCount) : "نامعتبر؛ بدون تغییر")
                 : "در ویرایش اعمال نمی‌شود");
-        if (preview.length() == 0) preview.append("فیلد قابل استفاده‌ای در فایل پیدا نشد.");
-
+        if (fields.getChildCount() == 0) {
+            TextView empty = text("فیلد قابل استفاده‌ای در فایل پیدا نشد.", 14, MUTED);
+            empty.setGravity(Gravity.CENTER);
+            fields.addView(empty, new LinearLayout.LayoutParams(-1, dp(72)));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setFillViewport(true);
+        scroll.addView(fields);
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("بازبینی اطلاعات JSON")
-                .setMessage(preview.toString())
+                .setView(scroll)
                 .setNegativeButton("لغو", null)
                 .setPositiveButton("اعمال به فرم", (ignored, which) -> applyManhwaJson(data, target))
                 .create();
@@ -5658,15 +5667,24 @@ public final class MainActivity extends Activity {
         styleDialogWindow(dialog);
     }
 
-    private void appendPreviewLine(StringBuilder text, String label, String value) {
-        if (text.length() > 0) text.append('\n');
-        text.append(englishDigits(label)).append(": ").append(englishDigits(value));
-    }
-
-    private String shortManhwaPreview(String value) {
-        String preview = value == null ? "" : value.replace('\n', ' ').trim();
-        if (preview.isEmpty()) return "خالی";
-        return preview.length() <= 150 ? preview : preview.substring(0, 147) + "…";
+    private void addJsonPreviewField(LinearLayout parent, String label, String value) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(13), dp(10), dp(13), dp(10));
+        card.setBackground(roundDrawable(SURFACE_ALT, 0xFF40384A, 10));
+        TextView heading = text(englishDigits(label), 12, MUTED);
+        heading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        TextView content = text(englishDigits(value), 15, TEXT);
+        content.setGravity(Gravity.RIGHT | Gravity.TOP);
+        content.setTextIsSelectable(true);
+        setRtlTextAlignment(content);
+        LinearLayout.LayoutParams headingParams = new LinearLayout.LayoutParams(-1, -2);
+        headingParams.bottomMargin = dp(5);
+        card.addView(heading, headingParams);
+        card.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(-1, -2);
+        cardParams.bottomMargin = dp(8);
+        parent.addView(card, cardParams);
     }
 
     private void applyManhwaJson(ManhwaJsonData data, CoverDownloadTarget target) {
