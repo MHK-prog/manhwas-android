@@ -275,7 +275,7 @@ public final class MainActivity extends Activity {
     private String chaptersReturnCollectionId = "manhwas";
     private String activeManhwaId;
     private String activeCollectionId;
-    private final LinkedHashSet<String> itemStatusFilters = new LinkedHashSet<>();
+    private final LinkedHashSet<String> itemStatusFilters = new LinkedHashSet<>(java.util.Collections.singletonList("all"));
     private boolean animeMode;
     private String recommendationMoodGenre = "";
     private String animeRecommendationMoodGenre = "";
@@ -6079,6 +6079,23 @@ public final class MainActivity extends Activity {
         rows.addView(row, params);
     }
 
+    private String normalizedItemTitle(String value) {
+        return value == null ? "" : value.trim().replaceAll("\\s+", " ").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private boolean itemTitleExistsInCollection(String title, String collectionId, String excludedId) {
+        JSONArray items = itemsForCollection(collectionId);
+        if (items == null) return false;
+        String candidate = normalizedItemTitle(title);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            if (excludedId != null && excludedId.equals(item.optString("id"))) continue;
+            if (candidate.equals(normalizedItemTitle(item.optString("title")))) return true;
+        }
+        return false;
+    }
+
     private void showManhwaDialog(JSONObject existing) {
         boolean isNew = existing == null;
         boolean anime = animeMode;
@@ -6282,6 +6299,12 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String manhwaTitle = titleCaseWords(englishDigits(title.getText().toString()));
             if (manhwaTitle.isEmpty()) { title.setError("نام " + itemLabel + " را وارد کن"); return; }
+            String targetCollectionId = isNew ? originalCollectionId : selectedCollectionId[0];
+            String excludedItemId = isNew ? null : existing.optString("id", null);
+            if (itemTitleExistsInCollection(manhwaTitle, targetCollectionId, excludedItemId)) {
+                title.setError("موردی با همین نام از قبل در این مجموعه وجود دارد");
+                return;
+            }
             if (activeCoverDownloadTarget != null && activeCoverDownloadTarget.title == title
                     && activeCoverDownloadTarget.coverDownloadInProgress) {
                 toast("صبر کن تا دریافت جلد تمام شود.");
@@ -6725,6 +6748,18 @@ public final class MainActivity extends Activity {
     @Override public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideAndroidStatusBar();
+    }
+
+    @Override protected void onStop() {
+        itemStatusFilters.clear();
+        itemStatusFilters.add("all");
+        android.content.SharedPreferences preferences = getSharedPreferences("app_settings", MODE_PRIVATE);
+        android.content.SharedPreferences.Editor editor = preferences.edit();
+        for (String key : preferences.getAll().keySet()) {
+            if (key.startsWith("item_status_filter_")) editor.putString(key, "all");
+        }
+        editor.apply();
+        super.onStop();
     }
 
     @Override protected void onDestroy() {
