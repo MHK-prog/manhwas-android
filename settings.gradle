@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'ManhwaReaderAndroid'
+rootProject.name = 'SeriesTickerAndroid'
 include ':app'

@@ -55,6 +55,6 @@ tasks.register('copyNamedReleaseApk', Copy) {
     dependsOn tasks.named('assembleRelease')
     def releaseApkDirectory = layout.buildDirectory.dir('outputs/apk/release')
     from(releaseApkDirectory.map { it.file('app-release.apk') })
-    into(layout.buildDirectory.dir('outputs/apk/manhwa-reader'))
-    rename { "Manhwa-Reader-Android-v${releaseVersionName}.apk" }
+    into(layout.buildDirectory.dir('outputs/apk/series-ticker'))
+    rename { "Series-Ticker-Android-v${releaseVersionName}.apk" }
 }

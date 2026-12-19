@@ -90,8 +90,6 @@ import java.math.BigDecimal;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.regex.Matcher;
@@ -161,7 +159,7 @@ public final class MainActivity extends Activity {
     private static final String VERSION = "1.4.36";
     private static final Pattern CHAPTER_NUMBER_PATTERN = Pattern.compile(
             "(?i)^(?:chapter|ch)?\\s*([0-9]+(?:\\.[0-9]+)?)(?:\\b.*)?$");
-    private static final Pattern ENGLISH_GENRE_PATTERN = Pattern.compile("[A-Za-z][A-Za-z0-9 '&-]*");
+    private static final Pattern GENRE_NAME_PATTERN = Pattern.compile("[\\p{L}][\\p{L}\\p{N} '\\u200c&-]*");
     private static final Pattern ANIME_SEASON_RANGE_PATTERN = Pattern.compile(
             "(?i)^(?:S(?:EASON)?\\s*)?([0-9]+)\\s*[:：,]\\s*([0-9]+)\\s*(?:-|TO)\\s*([0-9]+)$");
 
@@ -293,7 +291,7 @@ public final class MainActivity extends Activity {
     private String reorderOriginalLibrary;
     private boolean reorderChanged;
     private View coverRemoveButton;
-    private CoverDownloadTarget activeCoverDownloadTarget;
+    private ManhwaDialogContext activeManhwaDialogContext;
     private FrameLayout systemRoot;
     private LinearLayout appColumn;
     private FrameLayout drawerLayer;
@@ -624,14 +622,14 @@ public final class MainActivity extends Activity {
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
         content.setPadding(dp(42), dp(30), dp(42), dp(30));
-        ManhwaSplashArt art = new ManhwaSplashArt(this);
+        SeriesTickerSplashArt art = new SeriesTickerSplashArt(this);
         content.addView(art, new LinearLayout.LayoutParams(dp(156), dp(142)));
-        splashArtAnimator = ObjectAnimator.ofFloat(art, "pulse", 0.97f, 1.03f);
-        splashArtAnimator.setDuration(1150);
-        splashArtAnimator.setRepeatMode(ObjectAnimator.REVERSE);
+        splashArtAnimator = ObjectAnimator.ofFloat(art, "orbitRotation", 0f, 360f);
+        splashArtAnimator.setDuration(2000);
+        splashArtAnimator.setInterpolator(new android.view.animation.LinearInterpolator());
         splashArtAnimator.setRepeatCount(ObjectAnimator.INFINITE);
         splashArtAnimator.start();
-        TextView title = text("مانهواخوان", 23, TEXT);
+        TextView title = text("سریال‌تیکر", 23, TEXT);
         title.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(-1, dp(48));
         titleParams.topMargin = dp(15);
@@ -731,7 +729,7 @@ public final class MainActivity extends Activity {
                 return;
             } catch (Exception error) {
                 returnToSettingsAfterPicker = false;
-                toast("ساخت پوشهٔ ManhwaReader ناموفق بود.");
+                toast("ساخت پوشهٔ جلدها ناموفق بود.");
                 showStorageGate();
             }
         } else {
@@ -744,7 +742,7 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("application/json");
-        intent.putExtra(Intent.EXTRA_TITLE, "ManhwaReader-backup.json");
+        intent.putExtra(Intent.EXTRA_TITLE, "SeriesTicker-backup.json");
         try { startActivityForResult(intent, REQUEST_BACKUP_EXPORT); }
         catch (Exception error) { toast("ساخت فایل پشتیبان در دسترس نیست."); }
     }
@@ -1490,7 +1488,7 @@ public final class MainActivity extends Activity {
         long nextRecommendationId = 1;
         for (int i = 0; i < genres.length(); i++) {
             String genre = canonicalGenre(genres.optString(i));
-            if (isEnglishGenreName(genre) && !"Other".equalsIgnoreCase(genre)) all.add(genre);
+            if (isValidGenreName(genre) && !"Other".equalsIgnoreCase(genre)) all.add(genre);
         }
         for (int i = 0; i < manhwas.length(); i++) {
             JSONObject manhwa = manhwas.optJSONObject(i);
@@ -1528,7 +1526,7 @@ public final class MainActivity extends Activity {
             JSONArray canonicalManhwaGenres = new JSONArray();
             for (int j = 0; j < manhwaGenres.length(); j++) {
                 String genre = canonicalGenre(manhwaGenres.optString(j));
-                if (!isEnglishGenreName(genre) || "Other".equalsIgnoreCase(genre)) continue;
+                if (!isValidGenreName(genre) || "Other".equalsIgnoreCase(genre)) continue;
                 appendUniqueGenre(canonicalManhwaGenres, genre);
                 all.add(genre);
             }
@@ -1668,7 +1666,7 @@ public final class MainActivity extends Activity {
         Set<String> allGenres = new HashSet<>();
         for (int i = 0; i < genres.length(); i++) {
             String genre = canonicalGenre(genres.optString(i));
-            if (isEnglishGenreName(genre) && !"Other".equalsIgnoreCase(genre)) allGenres.add(genre);
+            if (isValidGenreName(genre) && !"Other".equalsIgnoreCase(genre)) allGenres.add(genre);
         }
         Set<Long> recommendationIds = new HashSet<>();
         long nextRecommendationId = 1;
@@ -1702,7 +1700,7 @@ public final class MainActivity extends Activity {
             JSONArray clean = new JSONArray();
             for (int j = 0; j < oldGenres.length(); j++) {
                 String genre = canonicalGenre(oldGenres.optString(j));
-                if (!isEnglishGenreName(genre) || "Other".equalsIgnoreCase(genre)) continue;
+                if (!isValidGenreName(genre) || "Other".equalsIgnoreCase(genre)) continue;
                 appendUniqueGenre(clean, genre);
                 allGenres.add(genre);
             }
@@ -1779,7 +1777,7 @@ public final class MainActivity extends Activity {
 
     private void appendUniqueGenre(JSONArray genres, String value) {
         String candidate = canonicalGenre(value);
-        if (!isEnglishGenreName(candidate) || "Other".equalsIgnoreCase(candidate)) return;
+        if (!isValidGenreName(candidate) || "Other".equalsIgnoreCase(candidate)) return;
         for (int i = 0; i < genres.length(); i++) {
             if (candidate.equalsIgnoreCase(genres.optString(i).trim())) return;
         }
@@ -1788,15 +1786,15 @@ public final class MainActivity extends Activity {
 
     private void appendUniqueRawGenre(JSONArray genres, String value) {
         String candidate = value == null ? "" : englishDigits(value.trim());
-        if (!isEnglishGenreName(candidate) || "Other".equalsIgnoreCase(candidate)) return;
+        if (!isValidGenreName(candidate) || "Other".equalsIgnoreCase(candidate)) return;
         for (int i = 0; i < genres.length(); i++) {
             if (candidate.equalsIgnoreCase(genres.optString(i).trim())) return;
         }
         genres.put(candidate);
     }
 
-    private boolean isEnglishGenreName(String value) {
-        return value != null && ENGLISH_GENRE_PATTERN.matcher(value.trim()).matches();
+    private boolean isValidGenreName(String value) {
+        return value != null && GENRE_NAME_PATTERN.matcher(value.trim()).matches();
     }
 
     private boolean saveLibrary() {
@@ -2923,8 +2921,8 @@ public final class MainActivity extends Activity {
 
     private void addManagedTag(EditText search, LinearLayout rows) {
         String raw = titleCaseWords(englishDigits(search.getText().toString().trim()));
-        if (!isEnglishGenreName(raw)) {
-            search.setError("نام ژانر را فقط با حروف انگلیسی بنویس.");
+        if (!isValidGenreName(raw)) {
+            search.setError("نام ژانر را به‌درستی وارد کن.");
             return;
         }
         String tag = canonicalGenre(raw);
@@ -2958,8 +2956,8 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("ذخیره", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String newTag = titleCaseWords(englishDigits(name.getText().toString().trim()));
-            if (!isEnglishGenreName(newTag)) {
-                name.setError("نام ژانر را فقط با حروف انگلیسی بنویس.");
+            if (!isValidGenreName(newTag)) {
+                name.setError("نام ژانر را به‌درستی وارد کن.");
                 return;
             }
             String existing = findGenreName(contentGenres(), newTag);
@@ -2988,7 +2986,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean renameTag(String oldTag, String newTag) {
-        if (!isEnglishGenreName(newTag)) return false;
+        if (!isValidGenreName(newTag)) return false;
         JSONArray tags = contentGenres();
         String existing = tags == null ? null : findGenreName(tags, newTag);
         if (existing != null && !existing.equalsIgnoreCase(oldTag)) newTag = existing;
@@ -3127,7 +3125,7 @@ public final class MainActivity extends Activity {
 
     private String canonicalGenre(String value) {
         String candidate = value == null ? "" : englishDigits(value.trim());
-        if (!isEnglishGenreName(candidate)) return "";
+        if (!isValidGenreName(candidate)) return "";
         JSONArray groups = genreEquivalentGroups();
         Set<String> visited = new HashSet<>();
         for (int pass = 0; pass <= groups.length(); pass++) {
@@ -3159,7 +3157,7 @@ public final class MainActivity extends Activity {
         Set<String> filters = new HashSet<>();
         for (String value : activeGenreFilter) {
             String canonical = canonicalGenre(value);
-            if (isEnglishGenreName(canonical)) filters.add(canonical);
+            if (isValidGenreName(canonical)) filters.add(canonical);
         }
         activeGenreFilter.clear();
         activeGenreFilter.addAll(filters);
@@ -3169,7 +3167,7 @@ public final class MainActivity extends Activity {
         Set<String> normalized = new LinkedHashSet<>();
         for (String value : values) {
             String canonical = canonicalGenre(value);
-            if (isEnglishGenreName(canonical)) normalized.add(canonical);
+            if (isValidGenreName(canonical)) normalized.add(canonical);
         }
         values.clear();
         values.addAll(normalized);
@@ -3182,7 +3180,7 @@ public final class MainActivity extends Activity {
             JSONObject oldGroup = oldGroups.optJSONObject(i);
             if (oldGroup == null) continue;
             String primary = titleCaseWords(englishDigits(oldGroup.optString("primary", "").trim()));
-            if (!isEnglishGenreName(primary)) continue;
+            if (!isValidGenreName(primary)) continue;
             JSONArray aliases = new JSONArray();
             JSONArray oldAliases = oldGroup.optJSONArray("aliases");
             if (oldAliases != null) for (int j = 0; j < oldAliases.length(); j++) {
@@ -3223,7 +3221,7 @@ public final class MainActivity extends Activity {
         JSONArray genres = allGenres();
         for (int i = 0; i < genres.length(); i++) {
             String value = genres.optString(i);
-            if (isEnglishGenreName(value)) values.add(value);
+            if (isValidGenreName(value)) values.add(value);
         }
         JSONArray groups = genreEquivalentGroups();
         for (int i = 0; i < groups.length(); i++) {
@@ -3231,7 +3229,7 @@ public final class MainActivity extends Activity {
             JSONArray aliases = group == null ? null : group.optJSONArray("aliases");
             if (aliases != null) for (int j = 0; j < aliases.length(); j++) {
                 String value = aliases.optString(j);
-                if (isEnglishGenreName(value)) values.add(value);
+                if (isValidGenreName(value)) values.add(value);
             }
         }
         return new ArrayList<>(values);
@@ -3333,7 +3331,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("ذخیره", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String main = titleCaseWords(englishDigits(primary[0]));
-            if (!isEnglishGenreName(main)) { toast("نام ژانر را فقط با حروف انگلیسی وارد کن."); return; }
+            if (!isValidGenreName(main)) { toast("نام ژانر را به‌درستی وارد کن."); return; }
             LinkedHashSet<String> cleanAliases = new LinkedHashSet<>();
             for (String alias : aliases) {
                 String clean = titleCaseWords(alias);
@@ -3372,7 +3370,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean saveGenreEquivalentGroup(String oldPrimary, String primary, Set<String> selectedAliases) {
-        if (!isEnglishGenreName(primary)) return false;
+        if (!isValidGenreName(primary)) return false;
         String before = library.toString();
         Set<String> oldFavorites = new LinkedHashSet<>(currentFavoriteGenres());
         Set<String> oldFilters = new HashSet<>(activeGenreFilter);
@@ -3480,7 +3478,7 @@ public final class MainActivity extends Activity {
 
     private void addGenreName(Collection<String> genres, String value) {
         String candidate = value == null ? "" : value.trim();
-        if (!isEnglishGenreName(candidate)) return;
+        if (!isValidGenreName(candidate)) return;
         for (String genre : genres) if (genre.equalsIgnoreCase(candidate)) return;
         genres.add(candidate);
     }
@@ -3500,7 +3498,7 @@ public final class MainActivity extends Activity {
 
     private String rememberRecommendationGenre(Map<String, String> genres, String value) {
         String name = value == null ? "" : value.trim();
-        if (!isEnglishGenreName(name) || "Other".equalsIgnoreCase(name)) return null;
+        if (!isValidGenreName(name) || "Other".equalsIgnoreCase(name)) return null;
         String key = name.toLowerCase(Locale.ROOT);
         if (!genres.containsKey(key)) genres.put(key, name);
         return key;
@@ -5313,13 +5311,11 @@ public final class MainActivity extends Activity {
     private static final class ManhwaJsonData {
         String title = "";
         String description = "";
-        String coverUrl = "";
         int unitCount;
         boolean hasTitle;
         boolean hasDescription;
         boolean hasGenres;
         boolean hasUnitCount;
-        boolean hasCoverUrl;
         boolean hasSeasons;
         boolean validSeasons = true;
         final ArrayList<String> genres = new ArrayList<>();
@@ -5340,7 +5336,7 @@ public final class MainActivity extends Activity {
         int episodeCount() { return episodeEnd - episodeStart + 1; }
     }
 
-    private static final class CoverDownloadTarget {
+    private static final class ManhwaDialogContext {
         final EditText title;
         final EditText count;
         final String[] description;
@@ -5349,15 +5345,13 @@ public final class MainActivity extends Activity {
         final View descriptionEntry;
         final View genreEntry;
         final EditText seasonRanges;
-        final EditText coverUrl;
         final boolean isNew;
         final boolean anime;
         final String originalCoverName;
-        boolean coverDownloadInProgress;
 
-        CoverDownloadTarget(EditText title, EditText count, String[] description,
+        ManhwaDialogContext(EditText title, EditText count, String[] description,
                             LinkedHashSet<String> selectedGenres, ArrayList<String> availableGenres,
-                            View descriptionEntry, View genreEntry, EditText seasonRanges, EditText coverUrl,
+                            View descriptionEntry, View genreEntry, EditText seasonRanges,
                             boolean isNew, boolean anime, String originalCoverName) {
             this.title = title;
             this.count = count;
@@ -5367,7 +5361,6 @@ public final class MainActivity extends Activity {
             this.descriptionEntry = descriptionEntry;
             this.genreEntry = genreEntry;
             this.seasonRanges = seasonRanges;
-            this.coverUrl = coverUrl;
             this.isNew = isNew;
             this.anime = anime;
             this.originalCoverName = originalCoverName == null ? "" : originalCoverName;
@@ -5424,93 +5417,8 @@ public final class MainActivity extends Activity {
         return ranges;
     }
 
-    private void downloadCoverFromUrl(String address, CoverDownloadTarget target) {
-        final String requestedUrl = address == null ? "" : address.trim();
-        if (target == null || requestedUrl.isEmpty()) return;
-        if (!requestedUrl.regionMatches(true, 0, "https://", 0, 8)) {
-            toast("برای دانلود خودکار جلد، نشانی امن HTTPS لازم است.");
-            return;
-        }
-        target.coverDownloadInProgress = true;
-        toast("در حال دریافت جلد...");
-        imageExecutor.execute(() -> {
-            Bitmap bitmap = null;
-            String savedName = null;
-            String failure = null;
-            HttpURLConnection connection = null;
-            try {
-                connection = (HttpURLConnection) new URL(requestedUrl).openConnection();
-                connection.setConnectTimeout(12000);
-                connection.setReadTimeout(15000);
-                connection.setInstanceFollowRedirects(true);
-                connection.setRequestProperty("Accept", "image/*");
-                connection.connect();
-                if (!"https".equalsIgnoreCase(connection.getURL().getProtocol())) {
-                    throw new IOException("Cover URL redirected away from HTTPS");
-                }
-                int status = connection.getResponseCode();
-                int length = connection.getContentLength();
-                if (status < 200 || status >= 300) throw new IOException("Cover URL request failed");
-                final int maxBytes = 15 * 1024 * 1024;
-                if (length > maxBytes) throw new IOException("Cover image is too large");
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream(length > 0 ? (int) length : 32768);
-                byte[] chunk = new byte[8192];
-                int read;
-                try (InputStream input = connection.getInputStream()) {
-                    int total = 0;
-                    while ((read = input.read(chunk)) != -1) {
-                        total += read;
-                        if (total > maxBytes) throw new IOException("Cover image is too large");
-                        bytes.write(chunk, 0, read);
-                    }
-                }
-                byte[] image = bytes.toByteArray();
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(image, 0, image.length, bounds);
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("Invalid cover image");
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inSampleSize = 1;
-                while (Math.max(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 1800) {
-                    options.inSampleSize *= 2;
-                }
-                bitmap = BitmapFactory.decodeByteArray(image, 0, image.length, options);
-                if (bitmap == null) throw new IOException("Could not decode cover image");
-                savedName = saveCoverBitmap(bitmap);
-                bitmap = null;
-                if (savedName == null) throw new IOException("Could not store cover image");
-            } catch (Exception error) {
-                android.util.Log.w("ManhwaReader", "Automatic cover download failed", error);
-                failure = "دریافت یا ذخیرهٔ جلد ناموفق بود؛ می‌توانی جلد را دستی انتخاب کنی.";
-            } finally {
-                if (connection != null) connection.disconnect();
-                if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
-            }
-            final String fileName = savedName;
-            final String errorMessage = failure;
-            runOnUiThread(() -> {
-                target.coverDownloadInProgress = false;
-                if (activeCoverDownloadTarget != target || isFinishing()) {
-                    if (fileName != null) deleteCoverFile(fileName);
-                    return;
-                }
-                if (fileName == null) {
-                    if (errorMessage != null) toast(errorMessage);
-                    return;
-                }
-                String previous = pendingCoverName;
-                pendingCoverName = fileName;
-                if (manhwaCoverPreview != null) renderCoverPreview(manhwaCoverPreview, fileName);
-                if (coverRemoveButton != null) coverRemoveButton.setVisibility(View.VISIBLE);
-                if (previous != null && !previous.isEmpty() && !previous.equals(fileName)
-                        && !previous.equals(target.originalCoverName)) deleteCoverFile(previous);
-                toast("جلد در پوشهٔ اختصاصی ذخیره شد.");
-            });
-        });
-    }
-
     private void chooseManhwaJson() {
-        CoverDownloadTarget target = activeCoverDownloadTarget;
+        ManhwaDialogContext target = activeManhwaDialogContext;
         if (target == null) {
             toast("فرم فعال پیدا نشد.");
             return;
@@ -5531,7 +5439,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("بررسی", null)
                 .create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-            if (activeCoverDownloadTarget != target) {
+            if (activeManhwaDialogContext != target) {
                 toast("فرم بسته شده است.");
                 dialog.dismiss();
                 return;
@@ -5575,8 +5483,6 @@ public final class MainActivity extends Activity {
         result.title = json.optString("title", json.optString("name", "")).trim();
         result.hasDescription = json.has("description");
         result.description = json.optString("description", "").trim();
-        result.hasCoverUrl = json.has("coverUrl") || json.has("cover_url");
-        result.coverUrl = json.optString("coverUrl", json.optString("cover_url", "")).trim();
         String countKey = anime ? "episodeCount" : "chapterCount";
         Object rawCount = json.has(countKey) ? json.opt(countKey)
                 : json.has(anime ? "episodesCount" : "chaptersCount")
@@ -5634,13 +5540,12 @@ public final class MainActivity extends Activity {
         return result;
     }
 
-    private void showManhwaJsonImportPreview(ManhwaJsonData data, CoverDownloadTarget target) {
+    private void showManhwaJsonImportPreview(ManhwaJsonData data, ManhwaDialogContext target) {
         LinearLayout fields = new LinearLayout(this);
         fields.setOrientation(LinearLayout.VERTICAL);
         fields.setPadding(dp(14), dp(10), dp(14), dp(10));
         if (data.hasTitle) addJsonPreviewField(fields, contentTitleLabel(), data.title.isEmpty() ? "خالی" : data.title);
         if (data.hasDescription) addJsonPreviewField(fields, "توضیحات", data.description.isEmpty() ? "خالی" : data.description);
-        if (data.hasCoverUrl) addJsonPreviewField(fields, "نشانی جلد", data.coverUrl.isEmpty() ? "خالی" : data.coverUrl);
         if (target.anime && data.hasSeasons) addJsonPreviewField(fields, "فصل‌ها", data.validSeasons
                 ? formatAnimeSeasonRanges(data.seasons) : "ساختار نامعتبر");
         if (data.hasGenres) addJsonPreviewField(fields, "ژانرها", data.genres.isEmpty()
@@ -5687,8 +5592,8 @@ public final class MainActivity extends Activity {
         parent.addView(card, cardParams);
     }
 
-    private void applyManhwaJson(ManhwaJsonData data, CoverDownloadTarget target) {
-        if (activeCoverDownloadTarget != target) {
+    private void applyManhwaJson(ManhwaJsonData data, ManhwaDialogContext target) {
+        if (activeManhwaDialogContext != target) {
             toast("فرم بسته شده است.");
             return;
         }
@@ -5709,7 +5614,6 @@ public final class MainActivity extends Activity {
             int total = totalEpisodes(data.seasons);
             if (total > 0 && total <= 5000) target.count.setText(Integer.toString(total));
         }
-        if (data.hasCoverUrl && target.coverUrl != null) target.coverUrl.setText(data.coverUrl);
         if (data.hasGenres) {
             target.selectedGenres.clear();
             for (String raw : data.genres) {
@@ -5728,7 +5632,6 @@ public final class MainActivity extends Activity {
             updateManhwaDialogEntryButton(target.genreEntry, genreButtonSummary(target.selectedGenres));
         }
         toast("اطلاعات به فرم اضافه شد؛ برای ذخیره، ثبت اطلاعات را بزن.");
-        if (data.hasCoverUrl && !data.coverUrl.isEmpty()) downloadCoverFromUrl(data.coverUrl, target);
     }
 
     private void showManhwaJsonPrompt(EditText titleField) {
@@ -6181,6 +6084,7 @@ public final class MainActivity extends Activity {
                                 }));
         EditText count = edit("تعداد " + (anime ? "قسمت" : "فصل"), false);
         count.setInputType(InputType.TYPE_CLASS_NUMBER);
+        form.addView(coverRow, coverRowParams);
         form.addView(clearableInput(title), fieldParams());
         if (!isNew) {
             final View[] collectionEntry = new View[1];
@@ -6218,22 +6122,6 @@ public final class MainActivity extends Activity {
         detailsPanel.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams descriptionEntryParams = new LinearLayout.LayoutParams(-1, dp(58));
         descriptionEntryParams.bottomMargin = dp(9);
-        detailsPanel.addView(coverRow, coverRowParams);
-        EditText coverUrl = edit("لینک مستقیم دانلود جلد", false);
-        coverUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        detailsPanel.addView(clearableInput(coverUrl), fieldParams());
-        View downloadCoverButton = textButton("دریافت جلد از لینک", "download", themeSecondaryColor(), () -> {
-            CoverDownloadTarget target = activeCoverDownloadTarget;
-            String address = coverUrl.getText().toString().trim();
-            if (address.isEmpty()) { coverUrl.setError("لینک مستقیم تصویر را وارد کنید"); return; }
-            if (target == null) { toast("فرم فعال پیدا نشد."); return; }
-            if (target.coverDownloadInProgress) { toast("دریافت جلد در حال انجام است."); return; }
-            downloadCoverFromUrl(address, target);
-        });
-        LinearLayout.LayoutParams downloadCoverParams = new LinearLayout.LayoutParams(-1, dp(48));
-        downloadCoverParams.bottomMargin = dp(9);
-        detailsPanel.addView(downloadCoverButton, downloadCoverParams);
         detailsPanel.addView(descriptionEntry[0], descriptionEntryParams);
         EditText seasonRanges = isNew && anime ? edit("S1: 1-12\nS2: 13-25", true) : null;
         if (seasonRanges != null) {
@@ -6290,8 +6178,8 @@ public final class MainActivity extends Activity {
         }
         form.addView(detailsPanel, new LinearLayout.LayoutParams(-1, -2));
 
-        activeCoverDownloadTarget = new CoverDownloadTarget(title, count, descriptionValue, selected,
-                availableGenres, descriptionEntry[0], genreEntry[0], seasonRanges, coverUrl,
+        activeManhwaDialogContext = new ManhwaDialogContext(title, count, descriptionValue, selected,
+                availableGenres, descriptionEntry[0], genreEntry[0], seasonRanges,
                 isNew, anime, originalCoverName);
 
         ScrollView scroll = new ScrollView(this);
@@ -6308,8 +6196,8 @@ public final class MainActivity extends Activity {
         dialog.setOnDismissListener(ignored -> {
             if (!coverCommitted[0] && pendingCoverName != null && !pendingCoverName.isEmpty()
                     && !pendingCoverName.equals(originalCoverName)) deleteCoverFile(pendingCoverName);
-            if (activeCoverDownloadTarget != null && activeCoverDownloadTarget.title == title) {
-                activeCoverDownloadTarget = null;
+            if (activeManhwaDialogContext != null && activeManhwaDialogContext.title == title) {
+                activeManhwaDialogContext = null;
             }
             manhwaCoverPreview = null;
             coverRemoveButton = null;
@@ -6321,11 +6209,6 @@ public final class MainActivity extends Activity {
             String excludedItemId = isNew ? null : existing.optString("id", null);
             if (itemTitleExistsInCollection(manhwaTitle, targetCollectionId, excludedItemId)) {
                 title.setError("موردی با همین نام از قبل در این مجموعه وجود دارد");
-                return;
-            }
-            if (activeCoverDownloadTarget != null && activeCoverDownloadTarget.title == title
-                    && activeCoverDownloadTarget.coverDownloadInProgress) {
-                toast("صبر کن تا دریافت جلد تمام شود.");
                 return;
             }
             int unitTotal = 0;
@@ -7475,17 +7358,14 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private final class ManhwaSplashArt extends View {
+    private final class SeriesTickerSplashArt extends View {
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float pulse = 1f;
+        private float orbitRotation;
 
-        ManhwaSplashArt(Context context) {
-            super(context);
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-        }
+        SeriesTickerSplashArt(Context context) { super(context); }
 
-        public void setPulse(float value) {
-            pulse = value;
+        public void setOrbitRotation(float value) {
+            orbitRotation = value;
             invalidate();
         }
 
@@ -7493,66 +7373,41 @@ public final class MainActivity extends Activity {
             super.onDraw(canvas);
             float cx = getWidth() / 2f;
             float cy = getHeight() / 2f;
-            canvas.save();
-            canvas.scale(pulse, pulse, cx, cy);
-
-            float glowRadius = dp(50);
+            float radius = dp(43);
             paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new RadialGradient(cx, cy, glowRadius,
-                    new int[]{Color.argb(90, Color.red(PURPLE), Color.green(PURPLE), Color.blue(PURPLE)),
+            paint.setShader(new RadialGradient(cx, cy, dp(57),
+                    new int[]{Color.argb(75, Color.red(PURPLE), Color.green(PURPLE), Color.blue(PURPLE)),
                             Color.TRANSPARENT}, null, android.graphics.Shader.TileMode.CLAMP));
-            canvas.drawCircle(cx, cy, glowRadius, paint);
+            canvas.drawCircle(cx, cy, dp(57), paint);
             paint.setShader(null);
-
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1.2f));
-            paint.setColor(Color.argb(85, Color.red(PURPLE), Color.green(PURPLE), Color.blue(PURPLE)));
-            canvas.drawCircle(cx, cy, dp(42), paint);
-            android.graphics.RectF orbit = new android.graphics.RectF(cx - dp(52), cy - dp(25),
-                    cx + dp(52), cy + dp(25));
-            paint.setStrokeWidth(dp(1));
-            canvas.drawArc(orbit, 205, 220, false, paint);
-
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(PURPLE);
-            canvas.drawCircle(cx - dp(44), cy - dp(12), dp(2.2f), paint);
-            canvas.drawCircle(cx + dp(47), cy + dp(7), dp(1.7f), paint);
-            paint.setColor(0xFFDCC6FF);
-            canvas.drawCircle(cx + dp(27), cy - dp(37), dp(1.5f), paint);
-
-            Path leftPage = new Path();
-            leftPage.moveTo(cx, cy - dp(19));
-            leftPage.cubicTo(cx - dp(11), cy - dp(27), cx - dp(24), cy - dp(26), cx - dp(31), cy - dp(23));
-            leftPage.lineTo(cx - dp(31), cy + dp(19));
-            leftPage.cubicTo(cx - dp(19), cy + dp(14), cx - dp(8), cy + dp(17), cx, cy + dp(25));
-            leftPage.close();
-            Path rightPage = new Path();
-            rightPage.moveTo(cx, cy - dp(19));
-            rightPage.cubicTo(cx + dp(11), cy - dp(27), cx + dp(24), cy - dp(26), cx + dp(31), cy - dp(23));
-            rightPage.lineTo(cx + dp(31), cy + dp(19));
-            rightPage.cubicTo(cx + dp(19), cy + dp(14), cx + dp(8), cy + dp(17), cx, cy + dp(25));
-            rightPage.close();
-            paint.setStyle(Paint.Style.FILL);
-            paint.setShader(new LinearGradient(cx - dp(31), cy, cx + dp(31), cy,
-                    new int[]{0xFF7B35EB, PURPLE, 0xFFD9BCFF}, null,
-                    android.graphics.Shader.TileMode.CLAMP));
-            canvas.drawPath(leftPage, paint);
-            canvas.drawPath(rightPage, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(dp(1.4f));
+            paint.setStrokeWidth(dp(2));
             paint.setStrokeCap(Paint.Cap.ROUND);
-            paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(0xFFEDE1FF);
-            canvas.drawPath(leftPage, paint);
-            canvas.drawPath(rightPage, paint);
-            canvas.drawLine(cx, cy - dp(18), cx, cy + dp(23), paint);
-            canvas.drawLine(cx - dp(24), cy - dp(13), cx - dp(10), cy - dp(10), paint);
-            canvas.drawLine(cx - dp(23), cy - dp(5), cx - dp(10), cy - dp(2), paint);
-            canvas.drawLine(cx + dp(10), cy - dp(10), cx + dp(24), cy - dp(13), paint);
-            canvas.drawLine(cx + dp(10), cy - dp(2), cx + dp(23), cy - dp(5), paint);
+            paint.setColor(Color.argb(48, Color.red(PURPLE), Color.green(PURPLE), Color.blue(PURPLE)));
+            canvas.drawCircle(cx, cy, radius, paint);
+            canvas.save();
+            canvas.rotate(orbitRotation, cx, cy);
+            paint.setStrokeWidth(dp(3));
+            paint.setColor(PURPLE);
+            canvas.drawArc(new android.graphics.RectF(cx-radius, cy-radius, cx+radius, cy+radius),
+                    25, 105, false, paint);
+            paint.setStyle(Paint.Style.FILL);
+            canvas.drawCircle(cx, cy-radius, dp(4), paint);
             canvas.restore();
+            Path play = new Path();
+            play.moveTo(cx-dp(13), cy-dp(19));
+            play.quadTo(cx-dp(13), cy-dp(22), cx-dp(9), cy-dp(19));
+            play.lineTo(cx+dp(20), cy-dp(2));
+            play.quadTo(cx+dp(24), cy, cx+dp(20), cy+dp(3));
+            play.lineTo(cx-dp(9), cy+dp(20));
+            play.quadTo(cx-dp(13), cy+dp(22), cx-dp(13), cy+dp(18));
+            play.close();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new LinearGradient(cx-dp(13), cy-dp(19), cx+dp(17), cy+dp(18),
+                    new int[]{0xFFDCC6FF, PURPLE, 0xFF8B52F5}, null,
+                    android.graphics.Shader.TileMode.CLAMP));
+            canvas.drawPath(play, paint);
+            paint.setShader(null);
         }
     }
 
