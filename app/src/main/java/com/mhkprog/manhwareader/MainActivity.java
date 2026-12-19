@@ -22,7 +22,6 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
-import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -36,20 +35,15 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
-import android.text.style.LineBackgroundSpan;
-import android.text.Layout;
 import android.view.Gravity;
-import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.view.animation.DecelerateInterpolator;
-import android.view.inputmethod.InputMethodManager;
 import android.content.Context;
 import android.widget.BaseAdapter;
 import android.widget.AbsListView;
@@ -61,7 +55,6 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
-import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Switch;
@@ -71,10 +64,8 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Deque;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -91,7 +82,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
@@ -107,7 +97,6 @@ public final class MainActivity extends Activity {
     private static final int BG_DARK = Color.rgb(9, 9, 9);
     private static final int SURFACE_DARK = Color.rgb(20, 20, 20);
     private static final int SURFACE_ALT_DARK = Color.rgb(17, 17, 17);
-    private static final int BLUE = Color.rgb(90, 169, 255);
     private static final int GREEN = Color.rgb(86, 201, 135);
     private static final int RED = Color.rgb(255, 76, 76);
     private static final int[] FLAT_ACCENT_COLORS = {
@@ -155,7 +144,6 @@ public final class MainActivity extends Activity {
             GradientDrawable.Orientation.TL_BR, GradientDrawable.Orientation.TL_BR
     };
     private static final int BUILTIN_THEME_COUNT = FLAT_ACCENT_COLORS.length + GRADIENT_COLORS.length;
-    private static final int MAX_GENRE_WEIGHT = 50;
     private static final String VERSION = "1.4.36";
     private static final Pattern CHAPTER_NUMBER_PATTERN = Pattern.compile(
             "(?i)^(?:chapter|ch)?\\s*([0-9]+(?:\\.[0-9]+)?)(?:\\b.*)?$");
@@ -317,18 +305,13 @@ public final class MainActivity extends Activity {
     private LinearLayout detailRatingCard;
     private LinearLayout detailReactionRow;
     private ScrollView settingsScroll;
-    private TextView toastView;
     private FrameLayout splashOverlay;
     private ProgressBar splashProgress;
     private ObjectAnimator splashArtAnimator;
     private ImageView manhwaCoverPreview;
     private String pendingCoverName;
     private String coverDialogOriginalName;
-    private boolean restoringChapterUndo;
-    private boolean lastUndoWasTyping;
-    private long lastUndoAt;
     private long lastBackPressedAt;
-    private int lastUndoEnd = -1;
     private SharedPreferences recommendationState;
     private SharedPreferences animeRecommendationState;
     private OnBackInvokedCallback systemBackCallback;
@@ -889,18 +872,6 @@ public final class MainActivity extends Activity {
         rebuildRecommendationWeights();
         persistRecommendationState();
         animeMode = previousMode;
-    }
-
-    private void setAnimeMode(boolean anime) {
-        animeMode = anime;
-        activeCollectionId = anime ? "animes" : "manhwas";
-        getSharedPreferences("app_settings", MODE_PRIVATE).edit().putBoolean("anime_mode", anime).apply();
-        getSharedPreferences("app_settings", MODE_PRIVATE).edit()
-                .putString("active_collection_id", activeCollectionId).apply();
-        activeGenreFilter.clear();
-        selectedManhwaIds.clear();
-        selectedTagNames.clear();
-        if (drawerPanel != null) buildDrawer();
     }
 
     private static final String COLLECTIONS_KEY = "collections";
@@ -2431,16 +2402,6 @@ public final class MainActivity extends Activity {
 
     private boolean showingAllManhwas() { return "allManhwas".equals(page) || "allAnimes".equals(page); }
 
-    private void showAllManhwas() {
-        setAnimeMode(false);
-        showManhwaShelfPage();
-    }
-
-    private void showAllAnimes() {
-        setAnimeMode(true);
-        showManhwaShelfPage();
-    }
-
     private void openRecommendationSession() {
         loadItemStatusFilters();
         boolean alreadyOpen = animeMode ? "animeRecommendations".equals(page)
@@ -3043,16 +3004,6 @@ public final class MainActivity extends Activity {
         persistRecommendationState();
         toast("تگ و موارد مرتبط به‌روزرسانی شدند");
         return true;
-    }
-
-    private void confirmDeleteTag(String tag, LinearLayout rows, EditText search) {
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setMessage("ژانر «" + tag + "» از فهرست و موارد مرتبط حذف شود؟")
-                .setNegativeButton("لغو", null)
-                .setPositiveButton("حذف", (ignored, which) -> deleteTag(tag, rows, search))
-                .create();
-        dialog.show();
-        styleDialogWindow(dialog);
     }
 
     private void deleteTag(String tag, LinearLayout rows, EditText search) {
@@ -5223,17 +5174,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private int chapterInsertionIndex(JSONArray chapters, String newLabel) {
-        BigDecimal number = chapterNumber(newLabel);
-        if (number == null) return chapters.length();
-        for (int i = 0; i < chapters.length(); i++) {
-            JSONObject chapter = chapters.optJSONObject(i);
-            BigDecimal existing = chapterNumber(chapter == null ? "" : chapter.optString("title"));
-            if (existing != null && existing.compareTo(number) > 0) return i;
-        }
-        return chapters.length();
-    }
-
     private BigDecimal chapterNumber(String label) {
         if (label == null) return null;
         Matcher matcher = CHAPTER_NUMBER_PATTERN.matcher(label.trim());
@@ -6630,20 +6570,6 @@ public final class MainActivity extends Activity {
         super.onBackPressed();
     }
 
-    private void showManhwaShelfForPage(String target) {
-        JSONObject collection = findCollection(manhwaInfoReturnCollectionId);
-        if (collection != null) {
-            activeCollectionId = collection.optString("id");
-            animeMode = "episodes".equals(collection.optString("checklistType"));
-            getSharedPreferences("app_settings", MODE_PRIVATE).edit()
-                    .putString("active_collection_id", activeCollectionId)
-                    .putBoolean("anime_mode", animeMode).apply();
-        } else if ("allAnimes".equals(target) || "animeRecommendations".equals(target)) setAnimeMode(true);
-        else setAnimeMode(false);
-        if ("recommendations".equals(target) || "animeRecommendations".equals(target)) showRecommendation();
-        else showDashboard();
-    }
-
     @Override public void onBackPressed() { handleBack(); }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -6737,13 +6663,6 @@ public final class MainActivity extends Activity {
         applyPressScale(button);
         if (action != null) button.setOnClickListener(v -> action.run());
         return button;
-    }
-
-    private FrameLayout weightedIconButton(String icon, Runnable action) {
-        FrameLayout holder = new FrameLayout(this);
-        holder.addView(iconButton(icon, PURPLE, false, action),
-                new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER));
-        return holder;
     }
 
     private void styleIconButton(FrameLayout button, boolean selected) {

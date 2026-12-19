@@ -5,7 +5,7 @@
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="false"
         android:icon="@drawable/reader_icon_512"
-        android:roundIcon="@drawable/reader_icon_192"
+        android:roundIcon="@drawable/reader_icon_512"
         android:label="سریال‌تیکر"
         android:supportsRtl="true"
         android:theme="@style/AppTheme">

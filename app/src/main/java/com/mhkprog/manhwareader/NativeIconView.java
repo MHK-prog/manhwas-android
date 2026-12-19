@@ -24,11 +24,6 @@ final class NativeIconView extends View {
         loadIcon();
     }
 
-    void setName(String value) {
-        name = value;
-        loadIcon();
-    }
-
     private void loadIcon() {
         String resourceName;
         float rotation = 0f;
