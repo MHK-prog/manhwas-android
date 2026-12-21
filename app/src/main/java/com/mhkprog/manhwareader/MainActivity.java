@@ -194,6 +194,18 @@ public final class MainActivity extends Activity {
     private final Set<String> dislikedGenrePreferences = new LinkedHashSet<>();
     private final Set<String> dislikedAnimeGenrePreferences = new LinkedHashSet<>();
     private final Set<String> selectedTagNames = new LinkedHashSet<>();
+
+    private static final class SelectionCore {
+        static boolean toggle(Set<String> selected, String id) {
+            if (selected == null || id == null || id.isEmpty()) return false;
+            if (selected.remove(id)) return false;
+            selected.add(id);
+            return true;
+        }
+
+    }
+
+    private static final String DEFAULT_THEME_PROMPT = "از من بپرس چه حال‌وهوایی و چه رنگ‌هایی را برای تم برنامه دوست دارم. بعد پاسخ من را به یک تم مناسب برای اپلیکیشن سریال تیکر تبدیل کن و فقط JSON معتبر با قالب {\"name\":\"نام کوتاه فارسی\",\"colors\":[\"#RRGGBB\",\"#RRGGBB\"]} برگردان. رنگ اول رنگ اصلی و رنگ دوم رنگ فرعی باشد. در پایان بگو: این متن را کپی کن و به اپلیکیشن سریال تیکر برگرد و دکمه «جایگذاری نتیجه» را بزن.";
     private final ManhwaRecommendationEngine.UserPreferences recommendationPreferences =
             new ManhwaRecommendationEngine.UserPreferences();
     private final ManhwaRecommendationEngine recommendationEngine =
@@ -309,6 +321,21 @@ public final class MainActivity extends Activity {
     private NativeIconView drawerSettingsChevron;
     private ValueAnimator drawerSettingsAnimator;
     private boolean drawerSettingsExpanded;
+    private boolean choosingMoveDestination;
+    private AlertDialog activeAddThemeDialog;
+    private boolean rangeGestureCandidate;
+    private boolean rangeGestureActive;
+    private boolean suppressChapterTap;
+    private String rangeGestureStartKey;
+    private float rangeGestureStartX;
+    private float rangeGestureStartY;
+    private HashMap<String, Integer> rangeGestureOriginalStates;
+    private HashSet<String> rangeGestureChangedKeys;
+    private HashMap<String, Integer> pendingChapterPreviewStates;
+    private JSONObject rangeGestureItem;
+    private JSONObject pendingChapterItem;
+    private PopupWindow chapterUndoPopup;
+    private Runnable chapterCommitRunnable;
     private TextView titleView;
     private TextView subtitleView;
     private EditText searchField;
@@ -971,7 +998,9 @@ public final class MainActivity extends Activity {
         setPage("collections");
         appColumn.removeAllViews();
         View header;
-        if (selectedCollectionIds.isEmpty()) {
+        if (choosingMoveDestination) {
+            header = makeHeader("انتقال به مجموعه", "", "back", null, this::cancelMovePicker, null);
+        } else if (selectedCollectionIds.isEmpty()) {
             header = makeHeader("فهرست مجموعه‌ها", "", "menu", "add",
                     this::openDrawer, this::showAddCollectionDialog);
         } else {
@@ -1046,10 +1075,12 @@ public final class MainActivity extends Activity {
             card.setFocusable(true);
             applyPressScale(card, .97f);
             card.setOnClickListener(v -> {
-                if (!selectedCollectionIds.isEmpty()) toggleCollectionSelection(id);
+                if (choosingMoveDestination) confirmMoveItemsToCollection(id);
+                else if (!selectedCollectionIds.isEmpty()) toggleCollectionSelection(id);
                 else selectCollection(collection);
             });
             card.setOnLongClickListener(v -> {
+                if (choosingMoveDestination) return true;
                 toggleCollectionSelection(id);
                 return true;
             });
@@ -1064,7 +1095,7 @@ public final class MainActivity extends Activity {
 
     private void toggleCollectionSelection(String id) {
         if (id == null) return;
-        if (!selectedCollectionIds.add(id)) selectedCollectionIds.remove(id);
+        SelectionCore.toggle(selectedCollectionIds, id);
         showCollectionListPage();
     }
 
@@ -1451,21 +1482,18 @@ public final class MainActivity extends Activity {
             else if (current != null) kept.put(current);
         }
         if (!found) return false;
-        boolean targetEpisodes = collectionUsesEpisodes(targetId);
-        if (collectionUsesEpisodes(sourceId) != targetEpisodes) convertItemChecklistType(item, targetEpisodes);
         setItemsForCollection(sourceId, kept);
         putJson(item, "orderIndex", target.length());
         putJson(item, "recommendationId", nextRecommendationIdForCollection(targetId));
         target.put(item);
         setItemsForCollection(targetId, target);
-
         JSONArray genres = item.optJSONArray("genres");
-        String targetGenreKey = targetEpisodes ? "animeGenres" : "genres";
-        JSONArray targetGenres = library.optJSONArray(targetGenreKey);
+        String genreKey = collectionUsesEpisodes(targetId) ? "animeGenres" : "genres";
+        JSONArray targetGenres = library.optJSONArray(genreKey);
         if (targetGenres == null) targetGenres = new JSONArray();
         if (genres != null) for (int i = 0; i < genres.length(); i++)
             appendUniqueGenre(targetGenres, genres.optString(i));
-        putJson(library, targetGenreKey, targetGenres);
+        putJson(library, genreKey, targetGenres);
         return true;
     }
     private JSONArray contentGenres() { return library.optJSONArray(contentGenresKey()); }
@@ -2172,6 +2200,8 @@ public final class MainActivity extends Activity {
 
         addPreferenceSwitch(body, "هنگام افزودن، به ابزار هوش مصنوعی دسترسی ندارم",
                 "app_settings", "ai_access_unavailable", false);
+        body.addView(textButton("ویرایش پرایمت‌ها", "edit", themeSecondaryColor(), this::showPromptLibrary),
+                fieldParams());
 
         scroll.addView(body);
         appColumn.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -2377,50 +2407,57 @@ public final class MainActivity extends Activity {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(dp(4), dp(4), dp(4), dp(4));
-        EditText name = edit("نام تم", false);
-        EditText colors = edit("#B69AFF یا #B69AFF, #7046C8", false);
-        colors.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
-        form.addView(name, fieldParams());
-        form.addView(colors, fieldParams());
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تم جدید")
-                .setView(dialogPadding(form)).setPositiveButton("افزودن", null)
-                .setNegativeButton("لغو", null).create();
-        dialog.setOnShowListener(ignored -> {
-            styleDialogWindow(dialog);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                String themeName = name.getText().toString().trim();
-                String[] rawColors = colors.getText().toString().split(",");
-                if (themeName.isEmpty() || rawColors.length < 1 || rawColors.length > 2) {
-                    toast("نام تم و یک یا دو رنگ وارد کن.");
-                    return;
-                }
-                JSONArray parsedColors = new JSONArray();
-                try {
-                    for (String raw : rawColors) {
-                        String value = raw.trim();
-                        if (!value.startsWith("#")) value = "#" + value;
-                        parsedColors.put(Color.parseColor(value));
-                    }
-                    JSONArray themes = customThemes();
-                    JSONObject theme = new JSONObject();
-                    theme.put("name", themeName);
-                    theme.put("colors", parsedColors);
-                    theme.put("favorite", false);
-                    themes.put(theme);
-                    getSharedPreferences("appearance", MODE_PRIVATE).edit()
-                            .putString("custom_themes", themes.toString()).apply();
-                    accentIndex = BUILTIN_THEME_COUNT + themes.length() - 1;
-                    getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("accent", accentIndex).apply();
-                    dialog.dismiss();
-                    applyThemeColors();
-                    rerenderCurrentPage();
-                } catch (IllegalArgumentException | JSONException error) {
-                    toast("رنگ را با قالب #RRGGBB وارد کن.");
-                }
-            });
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        View copy = textButton("کپی پرایمت", "help", themeSecondaryColor(), () -> {
+            String prompt = getSharedPreferences("ai_prompts", MODE_PRIVATE)
+                    .getString("theme", DEFAULT_THEME_PROMPT);
+            copyPrompt("theme-colors", prompt);
         });
+        View paste = textButton("جایگذاری نتیجه", "check", PURPLE, () -> pasteThemeResult());
+        actions.addView(copy, new LinearLayout.LayoutParams(0, dp(52), 1));
+        LinearLayout.LayoutParams pasteParams = new LinearLayout.LayoutParams(0, dp(52), 1);
+        pasteParams.rightMargin = dp(8);
+        actions.addView(paste, pasteParams);
+        form.addView(actions);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تم جدید")
+                .setView(dialogPadding(form)).setNegativeButton("بستن", null).create();
+        activeAddThemeDialog = dialog;
         dialog.show();
         styleDialogWindow(dialog);
+    }
+
+    private void pasteThemeResult() {
+        String raw = readClipboardText();
+        try {
+            JSONObject result = new JSONObject(raw);
+            String name = result.optString("name", "").trim();
+            JSONArray inputColors = result.optJSONArray("colors");
+            if (name.isEmpty() || inputColors == null || inputColors.length() < 1 || inputColors.length() > 2)
+                throw new JSONException("Invalid theme shape");
+            JSONArray parsed = new JSONArray();
+            for (int i = 0; i < inputColors.length(); i++) {
+                String color = inputColors.optString(i, "").trim();
+                if (!color.startsWith("#")) color = "#" + color;
+                parsed.put(Color.parseColor(color));
+            }
+            JSONArray themes = customThemes();
+            JSONObject theme = new JSONObject();
+            theme.put("name", name);
+            theme.put("colors", parsed);
+            theme.put("favorite", false);
+            themes.put(theme);
+            getSharedPreferences("appearance", MODE_PRIVATE).edit().putString("custom_themes", themes.toString()).apply();
+            accentIndex = BUILTIN_THEME_COUNT + themes.length() - 1;
+            getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("accent", accentIndex).apply();
+            applyThemeColors();
+            if (activeAddThemeDialog != null) activeAddThemeDialog.dismiss();
+            activeAddThemeDialog = null;
+            showThemes();
+        } catch (Exception error) {
+            toast("لطفاً راهنمایی چت‌بات را دقیقاً اجرا کنید و نتیجه را دوباره کپی کنید.");
+        }
     }
 
     private void addPreferenceSwitch(LinearLayout body, String label, String preferenceFile,
@@ -3012,7 +3049,7 @@ public final class MainActivity extends Activity {
     }
 
     private void toggleManagedTagSelection(String tag) {
-        if (!selectedTagNames.add(tag)) selectedTagNames.remove(tag);
+        SelectionCore.toggle(selectedTagNames, tag);
         refreshTagSelection();
     }
 
@@ -3038,23 +3075,6 @@ public final class MainActivity extends Activity {
         styleDialogWindow(dialog);
     }
 
-    private void toggleGenreReaction(String tag, boolean liked) {
-        Set<String> favorites = currentFavoriteGenres();
-        Set<String> dislikes = currentDislikedGenres();
-        if (liked) {
-            if (!favorites.add(tag)) favorites.remove(tag);
-            if (favorites.contains(tag)) removeIgnoreCase(dislikes, tag);
-        } else {
-            if (!dislikes.add(tag)) dislikes.remove(tag);
-            if (dislikes.contains(tag)) removeIgnoreCase(favorites, tag);
-        }
-        rebuildRecommendationWeights();
-        persistRecommendationState();
-        if (managedTagRows != null && managedTagSearch != null) {
-            renderManagedTags(managedTagRows, managedTagSearch);
-        }
-    }
-
     private void renderManagedTags(LinearLayout rows, EditText search) {
         rows.removeAllViews();
         String query = englishDigits(search.getText().toString().trim()).toLowerCase(Locale.ROOT);
@@ -3062,8 +3082,6 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < tags.length(); i++) {
             String tag = tags.optString(i);
             if (!tag.toLowerCase(Locale.ROOT).contains(query)) continue;
-            boolean favorite = containsIgnoreCase(currentFavoriteGenres(), tag);
-            boolean disliked = containsIgnoreCase(currentDislikedGenres(), tag);
             boolean selected = selectedTagNames.contains(tag);
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -3076,20 +3094,10 @@ public final class MainActivity extends Activity {
             TextView label = text(tag, 15, TEXT);
             label.setSingleLine(true);
             label.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            FrameLayout like = iconButton("thumb_up", favorite ? PURPLE : MUTED, favorite,
-                    () -> toggleGenreReaction(tag, true));
-            like.setContentDescription(favorite ? "حذف پسند تگ" : "پسندیدن تگ");
-            FrameLayout dislike = iconButton("thumb_down", disliked ? themeSecondaryColor() : MUTED, disliked,
-                    () -> toggleGenreReaction(tag, false));
-            dislike.setContentDescription(disliked ? "حذف نپسندیدن تگ" : "نپسندیدن تگ");
-            row.addView(like, new LinearLayout.LayoutParams(dp(40), dp(42)));
-            row.addView(dislike, new LinearLayout.LayoutParams(dp(40), dp(42)));
             row.addView(label, new LinearLayout.LayoutParams(0, -1, 1));
             View.OnLongClickListener select = v -> { toggleManagedTagSelection(tag); return true; };
             row.setOnLongClickListener(select);
             label.setOnLongClickListener(select);
-        like.setOnLongClickListener(select);
-        dislike.setOnLongClickListener(select);
             rows.addView(row, rowParams);
         }
         if (rows.getChildCount() == 0) {
@@ -4327,22 +4335,25 @@ public final class MainActivity extends Activity {
         previewFrame.addView(placeholder, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER));
         previewFrame.setTag(placeholder);
         renderCoverPreview(manhwaCoverPreview, pendingCoverName);
-        content.addView(previewFrame, new LinearLayout.LayoutParams(dp(190), dp(260)));
+        content.addView(previewFrame, new LinearLayout.LayoutParams(dp(250), dp(330)));
 
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, dp(50));
+        actionsParams.topMargin = dp(12);
+        content.addView(actions, actionsParams);
         View choose = textButton("تغییر تصویر جلد", "image", PURPLE, this::chooseManhwaCover);
-        LinearLayout.LayoutParams chooseParams = new LinearLayout.LayoutParams(-1, dp(50));
-        chooseParams.topMargin = dp(12);
-        content.addView(choose, chooseParams);
+        actions.addView(choose, new LinearLayout.LayoutParams(0, -1, 1));
         View remove = textButton("حذف تصویر جلد", "delete", themeSecondaryColor(), () -> {
             pendingCoverName = "";
             renderCoverPreview(manhwaCoverPreview, pendingCoverName);
         });
-        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(-1, dp(50));
-        removeParams.topMargin = dp(8);
-        content.addView(remove, removeParams);
+        LinearLayout.LayoutParams removeParams = new LinearLayout.LayoutParams(0, -1, 1);
+        removeParams.rightMargin = dp(8);
+        actions.addView(remove, removeParams);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("تصویر جلد")
                 .setView(dialogPadding(content))
                 .setNegativeButton("لغو", null)
                 .setPositiveButton("ذخیره", null)
@@ -4438,14 +4449,6 @@ public final class MainActivity extends Activity {
         if (card == null) return;
         card.removeAllViews();
         int rating = Math.max(0, Math.min(5, manhwa == null ? 0 : manhwa.optInt("rating", 0)));
-        TextView title = text("\u0627\u0645\u062a\u06cc\u0627\u0632 \u0634\u0645\u0627", 14, TEXT);
-        title.setGravity(Gravity.CENTER);
-        card.addView(title);
-        TextView ratingText = text(rating == 0 ? "\u0647\u0646\u0648\u0632 \u0627\u0645\u062a\u06cc\u0627\u0632\u06cc \u062b\u0628\u062a \u0646\u0634\u062f\u0647" : rating + " \u0627\u0632 5", 12, MUTED);
-        ratingText.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams ratingParams = new LinearLayout.LayoutParams(-1, -2);
-        ratingParams.topMargin = dp(3);
-        card.addView(ratingText, ratingParams);
         LinearLayout stars = new LinearLayout(this);
         stars.setGravity(Gravity.CENTER);
         stars.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
@@ -4454,9 +4457,7 @@ public final class MainActivity extends Activity {
             View star = ratingStar(i <= rating, i, () -> setContentRating(manhwa, selectedRating));
             stars.addView(star, new LinearLayout.LayoutParams(dp(42), dp(46)));
         }
-        LinearLayout.LayoutParams starsParams = new LinearLayout.LayoutParams(-1, -2);
-        starsParams.topMargin = dp(4);
-        card.addView(stars, starsParams);
+        card.addView(stars, new LinearLayout.LayoutParams(-1, -2));
     }
 
     private void addContentReaction(LinearLayout body, JSONObject item) {
@@ -4473,15 +4474,27 @@ public final class MainActivity extends Activity {
         if (row == null) return;
         row.removeAllViews();
         String reaction = item == null ? "" : item.optString("reaction", "");
-        FrameLayout like = iconButton("thumb_up", reaction.equals("liked") ? GREEN : themeSecondaryColor(),
-                reaction.equals("liked"), () -> toggleContentReaction(item, "liked"));
+        row.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        int likeColor = reaction.equals("liked") ? GREEN : themeSecondaryColor();
+        FrameLayout like = new FrameLayout(this);
+        like.setBackground(roundDrawable(reaction.equals("liked") ? likeColor : SURFACE, likeColor, 12));
+        like.setOnClickListener(v -> toggleContentReaction(item, "liked"));
         like.setContentDescription("لایک");
-        FrameLayout dislike = iconButton("thumb_down", reaction.equals("disliked") ? RED : themeSecondaryColor(),
-                reaction.equals("disliked"), () -> toggleContentReaction(item, "disliked"));
+        like.addView(new NativeIconView(this, "thumb_up",
+                reaction.equals("liked") ? contrastOnColor(likeColor) : likeColor),
+                new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        int dislikeColor = reaction.equals("disliked") ? RED : themeSecondaryColor();
+        FrameLayout dislike = new FrameLayout(this);
+        dislike.setBackground(roundDrawable(reaction.equals("disliked") ? dislikeColor : SURFACE,
+                dislikeColor, 12));
+        dislike.setOnClickListener(v -> toggleContentReaction(item, "disliked"));
         dislike.setContentDescription("دیس‌لایک");
-        row.addView(like, new LinearLayout.LayoutParams(dp(54), dp(48)));
-        LinearLayout.LayoutParams dislikeParams = new LinearLayout.LayoutParams(dp(54), dp(48));
-        dislikeParams.leftMargin = dp(8);
+        dislike.addView(new NativeIconView(this, "thumb_down",
+                reaction.equals("disliked") ? contrastOnColor(dislikeColor) : dislikeColor),
+                new FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER));
+        row.addView(like, new LinearLayout.LayoutParams(0, dp(50), .48f));
+        LinearLayout.LayoutParams dislikeParams = new LinearLayout.LayoutParams(0, dp(50), .48f);
+        dislikeParams.leftMargin = dp(10);
         row.addView(dislike, dislikeParams);
     }
 
@@ -4552,14 +4565,117 @@ public final class MainActivity extends Activity {
             header = makeHeader(collectionDisplayName(activeCollectionId), "", "menu", "add", this::openDrawer,
                     () -> showManhwaDialog(null), 10);
         } else if (selectedManhwaIds.size() == 1) {
-            JSONObject selected = findManhwaById(selectedManhwaIds.iterator().next());
-            header = makeHeader(formatCount(1) + " انتخاب‌شده", "", "delete", "edit", this::confirmDeleteSelected,
-                    () -> { if (selected != null) showManhwaDialog(selected); }, 10, 118);
+            header = makeItemSelectionHeader(true);
         } else {
-            header = makeHeader(formatCount(selectedManhwaIds.size()) + " انتخاب‌شده", "", "delete", null,
-                    this::confirmDeleteSelected, null);
+            header = makeItemSelectionHeader(false);
         }
         appColumn.addView(header, 0, new LinearLayout.LayoutParams(-1, dp(62)));
+    }
+
+    private View makeItemSelectionHeader(boolean single) {
+        FrameLayout header = new FrameLayout(this);
+        header.setBackgroundColor(BG);
+        TextView title = text(formatCount(selectedManhwaIds.size()) + " انتخاب‌شده", 16, TEXT);
+        title.setGravity(Gravity.CENTER);
+        header.addView(title, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout rightActions = new LinearLayout(this);
+        rightActions.setGravity(Gravity.CENTER_VERTICAL);
+        rightActions.addView(iconButton("delete", RED, false, this::confirmDeleteSelected),
+                new LinearLayout.LayoutParams(dp(44), dp(48)));
+        LinearLayout.LayoutParams archiveParams = new LinearLayout.LayoutParams(dp(44), dp(48));
+        archiveParams.leftMargin = dp(2);
+        rightActions.addView(iconButton("archive", themeSecondaryColor(), false, this::archiveSelectedItems), archiveParams);
+        FrameLayout.LayoutParams rightParams = new FrameLayout.LayoutParams(-2, dp(54), Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        rightParams.rightMargin = dp(8);
+        header.addView(rightActions, rightParams);
+        LinearLayout leftActions = new LinearLayout(this);
+        leftActions.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout editHolder = new FrameLayout(this);
+        View edit = iconButton("edit", PURPLE, false, () -> {
+            JSONObject selected = selectedManhwaIds.size() == 1
+                    ? findManhwaById(selectedManhwaIds.iterator().next()) : null;
+            if (selected != null) showManhwaDialog(selected);
+        });
+        if (!single) { edit.setAlpha(.35f); edit.setEnabled(false); }
+        editHolder.addView(edit, new FrameLayout.LayoutParams(-1, -1));
+        leftActions.addView(editHolder, new LinearLayout.LayoutParams(dp(44), dp(48)));
+        LinearLayout.LayoutParams moveParams = new LinearLayout.LayoutParams(dp(44), dp(48));
+        moveParams.leftMargin = dp(2);
+        leftActions.addView(iconButton("move", themeSecondaryColor(), false, this::chooseMoveDestination), moveParams);
+        FrameLayout.LayoutParams leftParams = new FrameLayout.LayoutParams(-2, dp(54), Gravity.LEFT | Gravity.CENTER_VERTICAL);
+        leftParams.leftMargin = dp(8);
+        header.addView(leftActions, leftParams);
+        return header;
+    }
+
+    private void archiveSelectedItems() {
+        if (selectedManhwaIds.isEmpty()) return;
+        String archiveId = null;
+        JSONArray collections = ensureCollections();
+        for (int i = 0; i < collections.length(); i++) {
+            JSONObject collection = collections.optJSONObject(i);
+            if (collection != null && "بایگانی".equals(collection.optString("title", "").trim())) {
+                archiveId = collection.optString("id"); break;
+            }
+        }
+        String before = library.toString();
+        if (archiveId == null) {
+            String id = "custom_" + java.util.UUID.randomUUID().toString().replace("-", "");
+            JSONObject archive = new JSONObject();
+            putJson(archive, "id", id);
+            putJson(archive, "title", "بایگانی");
+            putJson(archive, "checklistType", "episodes");
+            putJson(archive, "activityType", collectionActivityType(findCollection(activeCollectionId)));
+            putJson(archive, "builtin", false);
+            putJson(archive, "orderIndex", collections.length());
+            putJson(archive, "items", new JSONArray());
+            collections.put(archive);
+            archiveId = id;
+        }
+        ArrayList<String> movingIds = new ArrayList<>(selectedManhwaIds);
+        JSONArray current = itemsForCollection(activeCollectionId);
+        if (current != null) for (int i = 0; i < current.length(); i++) {
+            JSONObject item = current.optJSONObject(i);
+            if (item != null && movingIds.contains(item.optString("id")))
+                moveItemToCollection(item, activeCollectionId, archiveId);
+        }
+        if (!saveLibrary()) { restoreLibrary(before); return; }
+        selectedManhwaIds.clear();
+        showManhwaShelfPage();
+    }
+
+    private void chooseMoveDestination() {
+        if (selectedManhwaIds.isEmpty()) return;
+        choosingMoveDestination = true;
+        showCollectionListPage();
+    }
+
+    private void cancelMovePicker() {
+        choosingMoveDestination = false;
+        showManhwaShelfPage();
+    }
+
+    private void confirmMoveItemsToCollection(String destinationId) {
+        String sourceId = activeCollectionId;
+        if (destinationId.equals(sourceId)) { toast("این آیتم‌ها همین مجموعه هستند."); return; }
+        JSONObject destination = findCollection(destinationId);
+        String destinationName = destination == null ? "مجموعه" : destination.optString("title", "مجموعه");
+        new AlertDialog.Builder(this).setMessage("آیتم‌های انتخاب‌شده به مجموعهٔ «" + destinationName + "» منتقل شوند؟")
+                .setNegativeButton("لغو", null)
+                .setPositiveButton("انتقال", (dialog, which) -> {
+                    String before = library.toString();
+                    ArrayList<String> ids = new ArrayList<>(selectedManhwaIds);
+                    JSONArray current = itemsForCollection(sourceId);
+                    if (current != null) for (int i = 0; i < current.length(); i++) {
+                        JSONObject item = current.optJSONObject(i);
+                        if (item != null && ids.contains(item.optString("id")))
+                            moveItemToCollection(item, sourceId, destinationId);
+                    }
+                    if (!saveLibrary()) { restoreLibrary(before); return; }
+                    choosingMoveDestination = false;
+                    selectedManhwaIds.clear();
+                    showManhwaShelfPage();
+                }).show();
     }
 
     private String itemStatusFilterPreferenceKey() {
@@ -4613,7 +4729,7 @@ public final class MainActivity extends Activity {
     private void toggleManhwaSelection(JSONObject manhwa) {
         if (manhwa == null) return;
         String id = manhwa.optString("id");
-        if (!selectedManhwaIds.add(id)) selectedManhwaIds.remove(id);
+        SelectionCore.toggle(selectedManhwaIds, id);
         refreshDashboardSelection();
     }
 
@@ -4814,6 +4930,113 @@ public final class MainActivity extends Activity {
         if (clipboard != null) clipboard.setPrimaryClip(ClipData.newPlainText(label, value));
     }
 
+    private void copyPrompt(String key, String value) {
+        copyToClipboard("prompt-" + key, value == null ? "" : value);
+        toast("پرامپت کپی شد.");
+    }
+
+    private String readClipboardText() {
+        ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+        if (clipboard == null || !clipboard.hasPrimaryClip() || clipboard.getPrimaryClip() == null
+                || clipboard.getPrimaryClip().getItemCount() == 0) return "";
+        CharSequence value = clipboard.getPrimaryClip().getItemAt(0).coerceToText(this);
+        return value == null ? "" : value.toString().trim();
+    }
+
+    private void showPromptLibrary() {
+        ArrayList<String> labels = new ArrayList<>();
+        ArrayList<String> keys = new ArrayList<>();
+        labels.add("پرامپت تم‌ها"); keys.add("theme");
+        labels.add("پرامپت افزودن مانهوا"); keys.add("manhwa");
+        labels.add("پرامپت افزودن انیمه"); keys.add("anime");
+        JSONArray collections = ensureCollections();
+        for (int i = 0; i < collections.length(); i++) {
+            JSONObject collection = collections.optJSONObject(i);
+            if (collection == null) continue;
+            String id = collection.optString("id", "");
+            if (id.isEmpty()) continue;
+            labels.add("پرامپت مجموعهٔ " + collection.optString("title", "مجموعه"));
+            keys.add("collection:" + id);
+        }
+        new AlertDialog.Builder(this).setTitle("پرامپت‌ها")
+                .setItems(labels.toArray(new String[0]), (dialog, which) ->
+                        showPromptEditor(keys.get(which), labels.get(which)))
+                .setNegativeButton("بستن", null).show();
+    }
+
+    private void showPromptEditor(String key, String label) {
+        final String defaultValue;
+        try {
+            if ("theme".equals(key)) defaultValue = DEFAULT_THEME_PROMPT;
+            else if ("anime".equals(key) || "manhwa".equals(key)) defaultValue = loadBundledJsonPrompt("anime".equals(key));
+            else if (key.startsWith("collection:")) {
+                String id = key.substring("collection:".length());
+                JSONObject collection = findCollection(id);
+                defaultValue = loadBundledJsonPrompt(collection != null
+                        && "watching".equals(collectionActivityType(collection)));
+            } else return;
+        } catch (IOException error) { toast("خواندن پرامپت پیش‌فرض ناموفق بود."); return; }
+
+        SharedPreferences preferences = getSharedPreferences("ai_prompts", MODE_PRIVATE);
+        String value;
+        if ("theme".equals(key)) value = preferences.getString("theme", defaultValue);
+        else if (key.startsWith("collection:")) {
+            JSONObject collection = findCollection(key.substring("collection:".length()));
+            value = collection != null && !collection.optString("prompt", "").isEmpty()
+                    ? collection.optString("prompt") : defaultValue;
+        } else value = preferences.getString(key, defaultValue);
+
+        LinearLayout pageContent = new LinearLayout(this);
+        pageContent.setOrientation(LinearLayout.VERTICAL);
+        pageContent.setPadding(dp(14), dp(14), dp(14), dp(12));
+        LinearLayout heading = new LinearLayout(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = text(label, 16, TEXT);
+        heading.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1));
+        View restore = textButton("پیش‌فرض", "undo", themeSecondaryColor(), () -> { });
+        heading.addView(restore, new LinearLayout.LayoutParams(dp(100), dp(44)));
+        View save = textButton("ذخیره", "check", PURPLE, () -> { });
+        LinearLayout.LayoutParams saveParams = new LinearLayout.LayoutParams(dp(92), dp(44));
+        saveParams.rightMargin = dp(6);
+        heading.addView(save, saveParams);
+        pageContent.addView(heading);
+        EditText editor = edit("متن پرامپت", true);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        editor.setGravity(Gravity.TOP | Gravity.RIGHT);
+        editor.setText(value);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(editor);
+        pageContent.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(pageContent).create();
+        restore.setOnClickListener(v -> {
+            if (key.startsWith("collection:")) {
+                JSONObject collection = findCollection(key.substring("collection:".length()));
+                if (collection == null) return;
+                String before = library.toString();
+                collection.remove("prompt");
+                if (!saveLibrary()) { restoreLibrary(before); return; }
+            } else preferences.edit().remove(key).apply();
+            editor.setText(defaultValue);
+        });
+        save.setOnClickListener(v -> {
+            String updated = editor.getText().toString();
+            if (key.startsWith("collection:")) {
+                JSONObject collection = findCollection(key.substring("collection:".length()));
+                if (collection == null) return;
+                putJson(collection, "prompt", updated);
+                if (saveLibrary()) dialog.dismiss();
+            } else {
+                preferences.edit().putString(key, updated).apply();
+                dialog.dismiss();
+            }
+        });
+        dialog.show();
+        styleDialogWindow(dialog);
+        if (dialog.getWindow() != null) dialog.getWindow().setLayout(-1, -1);
+    }
+
     private void setCopyNameAction(String value) {
         if (titleView == null || value == null || value.trim().isEmpty()) return;
         String itemName = value.trim();
@@ -4829,8 +5052,8 @@ public final class MainActivity extends Activity {
     private void addChaptersHeader(JSONObject manhwa) {
         View header;
         if (selectedChapterKeys.isEmpty()) {
-            header = makeHeader(displayManhwaTitle(manhwa), "", "add", "range",
-                    this::showChapterEditor, this::showQuickChapterRangeDialog);
+            header = makeHeader(displayManhwaTitle(manhwa), "", "add", null,
+                    this::showChapterEditor, null);
             setCopyNameAction(displayManhwaTitle(manhwa));
         } else if (selectedChapterKeys.size() == 1) {
             header = makeHeader(formatCount(selectedChapterKeys.size()) + " " + contentUnitLabel() + " انتخاب‌شده", "", "delete", "edit",
@@ -4992,236 +5215,6 @@ public final class MainActivity extends Activity {
         return seasons;
     }
 
-    private void showQuickChapterRangeDialog() {
-        JSONObject item = activeManhwa();
-        JSONArray chapters = checklistArray(item);
-        if (item == null || chapters == null || chapters.length() == 0) return;
-        ensureChapterStorageIndexes(chapters);
-        int firstUnread = -1;
-        int firstNumber = Integer.MAX_VALUE;
-        int lastNumber = 0;
-        int defaultSeason = Integer.MAX_VALUE;
-        int firstUnreadEpisode = -1;
-        int lastEpisodeInDefaultSeason = 0;
-        for (int i = 0; i < chapters.length(); i++) {
-            JSONObject chapter = chapters.optJSONObject(i);
-            if (animeMode) {
-                int season = animeSeasonNumber(chapter);
-                int number = animeEpisodeNumber(chapter, i);
-                if (season < defaultSeason && chapterState(chapter) == 0) {
-                    defaultSeason = season;
-                    firstUnreadEpisode = number;
-                    lastEpisodeInDefaultSeason = number;
-                } else if (season == defaultSeason) {
-                    if (chapterState(chapter) == 0 && (firstUnreadEpisode < 0 || number < firstUnreadEpisode)) {
-                        firstUnreadEpisode = number;
-                    }
-                    lastEpisodeInDefaultSeason = Math.max(lastEpisodeInDefaultSeason, number);
-                }
-            } else {
-                int number = chapterStorageIndex(chapter, i);
-                firstNumber = Math.min(firstNumber, number);
-                lastNumber = Math.max(lastNumber, number);
-                if (firstUnread < 0 && chapterState(chapter) == 0) firstUnread = number;
-            }
-        }
-        if (animeMode && defaultSeason == Integer.MAX_VALUE) {
-            for (int i = 0; i < chapters.length(); i++) {
-                defaultSeason = Math.min(defaultSeason, animeSeasonNumber(chapters.optJSONObject(i)));
-            }
-            firstUnreadEpisode = Integer.MAX_VALUE;
-            lastEpisodeInDefaultSeason = 0;
-            for (int i = 0; i < chapters.length(); i++) {
-                JSONObject episode = chapters.optJSONObject(i);
-                if (animeSeasonNumber(episode) != defaultSeason) continue;
-                int number = animeEpisodeNumber(episode, i);
-                firstUnreadEpisode = Math.min(firstUnreadEpisode, number);
-                lastEpisodeInDefaultSeason = Math.max(lastEpisodeInDefaultSeason, number);
-            }
-        }
-
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(dp(8), dp(6), dp(8), dp(6));
-        EditText seasonField = animeMode ? edit("شمارهٔ فصل", false) : null;
-        if (seasonField != null) {
-            seasonField.setInputType(InputType.TYPE_CLASS_NUMBER);
-            seasonField.setText(Integer.toString(defaultSeason));
-        }
-        EditText from = edit("از شماره", false);
-        from.setInputType(InputType.TYPE_CLASS_NUMBER);
-        int fromDefault = animeMode
-                ? (firstUnreadEpisode > 0 && firstUnreadEpisode != Integer.MAX_VALUE ? firstUnreadEpisode : 1)
-                : firstUnread > 0 ? firstUnread : Math.max(1, firstNumber);
-        int toDefault = animeMode ? Math.max(fromDefault, lastEpisodeInDefaultSeason)
-                : Math.max(fromDefault, lastNumber);
-        from.setText(Integer.toString(fromDefault));
-        from.setSelection(from.length());
-        EditText to = edit("تا شماره", false);
-        to.setInputType(InputType.TYPE_CLASS_NUMBER);
-        to.setText(Integer.toString(toDefault));
-        to.setSelection(to.length());
-        LinearLayout firstFieldsRow = new LinearLayout(this);
-        firstFieldsRow.setOrientation(LinearLayout.HORIZONTAL);
-        firstFieldsRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-        if (seasonField != null) addQuickRangeField(firstFieldsRow, clearableInput(seasonField));
-        addQuickRangeField(firstFieldsRow, clearableInput(from));
-        if (seasonField == null) addQuickRangeField(firstFieldsRow, clearableInput(to));
-        LinearLayout.LayoutParams fieldsRowParams = new LinearLayout.LayoutParams(-1, -2);
-        fieldsRowParams.bottomMargin = dp(6);
-        fields.addView(firstFieldsRow, fieldsRowParams);
-        if (seasonField != null) {
-            LinearLayout secondFieldsRow = new LinearLayout(this);
-            secondFieldsRow.setOrientation(LinearLayout.HORIZONTAL);
-            secondFieldsRow.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-            addQuickRangeField(secondFieldsRow, clearableInput(to));
-            View spacer = new View(this);
-            spacer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            addQuickRangeField(secondFieldsRow, spacer);
-            fields.addView(secondFieldsRow, new LinearLayout.LayoutParams(-1, -2));
-        }
-
-        AlertDialog[] dialogHolder = new AlertDialog[1];
-        View[] actionButtons = new View[]{
-                textButton("آمادهٔ خواندن", "check", themeSecondaryColor(), () ->
-                        applyQuickChapterRange(from, to, seasonField, chapters, 1, dialogHolder[0])),
-                textButton("خوانده‌شده", "check", PURPLE, () ->
-                        applyQuickChapterRange(from, to, seasonField, chapters, 2, dialogHolder[0])),
-                textButton("نخوانده", "close", MUTED, () ->
-                        applyQuickChapterRange(from, to, seasonField, chapters, 0, dialogHolder[0])),
-                textButton("حذف بازه", "delete", RED, () ->
-                        confirmDeleteChapterRange(from, to, seasonField, chapters, dialogHolder[0]))
-        };
-        for (int i = 0; i < actionButtons.length; i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(46));
-            rowParams.topMargin = dp(5);
-            fields.addView(row, rowParams);
-            for (int j = i; j < Math.min(i + 2, actionButtons.length); j++) {
-                LinearLayout.LayoutParams buttonParams = new LinearLayout.LayoutParams(0, -1, 1f);
-                buttonParams.leftMargin = dp(4);
-                buttonParams.rightMargin = dp(4);
-                row.addView(actionButtons[j], buttonParams);
-            }
-        }
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("تغییر وضعیت بازهٔ " + contentUnitPlural())
-                .setView(dialogPadding(fields)).create();
-        dialogHolder[0] = dialog;
-        dialog.show();
-        styleDialogWindow(dialog);
-        dialog.getWindow().setSoftInputMode(WindowManagerFlags.ADJUST_RESIZE);
-    }
-
-    private void addQuickRangeField(LinearLayout row, View field) {
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1f);
-        params.leftMargin = dp(4);
-        params.rightMargin = dp(4);
-        row.addView(field, params);
-    }
-
-    private void confirmDeleteChapterRange(EditText from, EditText to, EditText seasonField,
-                                           JSONArray chapters, AlertDialog rangeDialog) {
-        int start = parseRangeNumber(from.getText().toString());
-        int end = parseRangeNumber(to.getText().toString());
-        if (start < 1) { from.setError("شمارهٔ شروع را وارد کنید"); return; }
-        if (end < start) { to.setError("پایان بازه باید برابر یا بزرگ‌تر باشد"); return; }
-        int season = 0;
-        if (animeMode) {
-            season = parseRangeNumber(seasonField == null ? "" : seasonField.getText().toString());
-            if (season < 1) { if (seasonField != null) seasonField.setError("شمارهٔ فصل را وارد کنید"); return; }
-        }
-        int matchingCount = 0;
-        for (int i = 0; i < chapters.length(); i++) {
-            if (chapterMatchesQuickRange(chapters.optJSONObject(i), i, season, start, end)) matchingCount++;
-        }
-        if (matchingCount == 0) {
-            toast("در این بازه موردی برای حذف وجود ندارد.");
-            return;
-        }
-        String unit = contentUnitPlural();
-        String message = matchingCount == 1 ? "این " + contentUnitLabel() + " حذف شود؟"
-                : formatCount(matchingCount) + " " + unit + " از این بازه حذف شوند؟";
-        int selectedSeason = season;
-        AlertDialog confirm = new AlertDialog.Builder(this).setMessage(message)
-                .setNegativeButton("لغو", null)
-                .setPositiveButton("حذف", (ignored, which) -> {
-                    JSONObject item = activeManhwa();
-                    JSONArray current = checklistArray(item);
-                    if (item == null || current == null) return;
-                    String before = library.toString();
-                    JSONArray kept = new JSONArray();
-                    for (int i = 0; i < current.length(); i++) {
-                        Object value = current.opt(i);
-                        JSONObject chapter = current.optJSONObject(i);
-                        if (!chapterMatchesQuickRange(chapter, i, selectedSeason, start, end)) kept.put(value);
-                    }
-                    for (int i = 0; i < kept.length(); i++) {
-                        JSONObject chapter = kept.optJSONObject(i);
-                        if (chapter != null) putJson(chapter, "orderIndex", i);
-                    }
-                    putJson(item, animeMode ? "episodes" : "chapters", kept);
-                    if (!saveLibrary()) {
-                        restoreLibrary(before);
-                        return;
-                    }
-                    selectedChapterKeys.clear();
-                    rangeDialog.dismiss();
-                    showChapters();
-                }).create();
-        confirm.show();
-        styleDialogWindow(confirm);
-    }
-
-    private boolean chapterMatchesQuickRange(JSONObject chapter, int position, int season,
-                                             int start, int end) {
-        if (chapter == null) return false;
-        int number;
-        if (animeMode) {
-            if (animeSeasonNumber(chapter) != season) return false;
-            number = animeEpisodeNumber(chapter, position);
-        } else {
-            number = chapterStorageIndex(chapter, position);
-        }
-        return number >= start && number <= end;
-    }
-
-    private void applyQuickChapterRange(EditText from, EditText to, EditText seasonField,
-                                        JSONArray chapters, int state, AlertDialog dialog) {
-        int start = parseRangeNumber(from.getText().toString());
-        int end = parseRangeNumber(to.getText().toString());
-        if (start < 1) { from.setError("شمارهٔ شروع را وارد کنید"); return; }
-        if (end < start) { to.setError("پایان بازه باید برابر یا بزرگ‌تر باشد"); return; }
-        int season = 0;
-        if (animeMode) {
-            season = parseRangeNumber(seasonField == null ? "" : seasonField.getText().toString());
-            if (season < 1) { if (seasonField != null) seasonField.setError("شمارهٔ فصل را وارد کنید"); return; }
-        }
-        String before = library.toString();
-        int changed = 0;
-        for (int i = 0; i < chapters.length(); i++) {
-            JSONObject chapter = chapters.optJSONObject(i);
-            if (!chapterMatchesQuickRange(chapter, i, season, start, end)
-                    || chapterState(chapter) == state) continue;
-            putJson(chapter, "state", state);
-            if (chapter != null) chapter.remove("done");
-            changed++;
-        }
-        if (changed > 0 && !saveLibrary()) {
-            restoreLibrary(before);
-            return;
-        }
-        dialog.dismiss();
-        showChapters();
-    }
-
-    private int parseRangeNumber(String value) {
-        try { return Integer.parseInt(englishDigits(value == null ? "" : value.trim())); }
-        catch (NumberFormatException ignored) { return -1; }
-    }
-
     private View chapterStateLegend() {
         LinearLayout legend = new LinearLayout(this);
         legend.setGravity(Gravity.CENTER);
@@ -5253,7 +5246,7 @@ public final class MainActivity extends Activity {
     private void toggleChapterSelection(JSONObject chapter, int position) {
         if (chapter == null) return;
         String key = chapterSelectionKey(chapter, position);
-        if (!selectedChapterKeys.add(key)) selectedChapterKeys.remove(key);
+        SelectionCore.toggle(selectedChapterKeys, key);
         refreshChapterSelection();
     }
 
@@ -5322,7 +5315,6 @@ public final class MainActivity extends Activity {
         if (animeMode) { showChapters(); return; }
         if (appColumn.getChildCount() > 0) appColumn.removeViewAt(0);
         addChaptersHeader(manhwa);
-        if (chapterAdapter != null) chapterAdapter.notifyDataSetChanged();
     }
 
     private void renameSelectedChapter() {
@@ -5814,8 +5806,7 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("بستن", null)
                     .setNeutralButton("اشتراک‌گذاری", (ignored, which) -> shareManhwaPrompt(prompt))
                     .setPositiveButton("کپی متن", (ignored, which) -> {
-                        copyToClipboard("manhwa-json-prompt", prompt);
-                        toast("پرامپت کپی شد.");
+                        copyPrompt("content-json", prompt);
                     })
                     .create();
             dialog.show();
@@ -5830,6 +5821,10 @@ public final class MainActivity extends Activity {
         SharedPreferences preferences = getSharedPreferences("ai_prompts", MODE_PRIVATE);
         String saved = preferences.getString(key, null);
         if (saved != null) return saved;
+        return loadBundledJsonPrompt(anime);
+    }
+
+    private String loadBundledJsonPrompt(boolean anime) throws IOException {
         String assetName = anime ? "anime_info_prompt.txt" : "manhwa_info_prompt.txt";
         try (InputStream input = getAssets().open(assetName)) {
             return readUtf8(input);
@@ -6755,6 +6750,10 @@ public final class MainActivity extends Activity {
 
     private void handleBack() {
         if (drawerOpen) { closeDrawer(); return; }
+        if (choosingMoveDestination && "collections".equals(page)) {
+            cancelMovePicker();
+            return;
+        }
         if (!selectedCollectionIds.isEmpty() && "collections".equals(page)) {
             selectedCollectionIds.clear();
             showCollectionListPage();
@@ -6954,6 +6953,7 @@ public final class MainActivity extends Activity {
             case "edit": return "ویرایش";
             case "hide": return "مخفی کردن مانهوا"; case "show": return "نمایش مانهوا";
             case "delete": return "حذف"; case "image": return "تصویر جلد"; case "settings": return "تنظیمات";
+            case "archive": return "بایگانی"; case "move": return "انتقال به مجموعه";
             case "select": return "انتخاب مانهوا";
             case "range": return "آماده‌کردن بازهٔ فصل‌ها";
             case "swap": return "تغییر فهرست";
@@ -7156,6 +7156,248 @@ public final class MainActivity extends Activity {
 
     private static final class WindowManagerFlags { static final int ADJUST_RESIZE = android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE; }
 
+    private void handleChapterRangeTouch(MotionEvent event) {
+        if (!"chapters".equals(page) || drawerOpen) return;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (!selectedChapterKeys.isEmpty()) return;
+            suppressChapterTap = false;
+            View cell = findChapterCellAt(appColumn, (int) event.getRawX(), (int) event.getRawY());
+            rangeGestureCandidate = cell != null;
+            rangeGestureActive = false;
+            rangeGestureStartKey = cell == null ? null : String.valueOf(cell.getTag());
+            rangeGestureItem = cell == null ? null : activeManhwa();
+            rangeGestureStartX = event.getRawX();
+            rangeGestureStartY = event.getRawY();
+            if (rangeGestureCandidate) {
+                if (chapterCommitRunnable != null) {
+                    handler.removeCallbacks(chapterCommitRunnable);
+                    chapterCommitRunnable = null;
+                    commitChapterGesturePreview();
+                    dismissChapterUndoPopup();
+                }
+                rangeGestureOriginalStates = captureChapterStates();
+                rangeGestureChangedKeys = new HashSet<>();
+            }
+            return;
+        }
+        if (!rangeGestureCandidate) return;
+        if (action == MotionEvent.ACTION_MOVE) {
+            float dx = event.getRawX() - rangeGestureStartX;
+            float dy = event.getRawY() - rangeGestureStartY;
+            if (!rangeGestureActive && Math.max(Math.abs(dx), Math.abs(dy)) < dp(10)) return;
+            View cell = findChapterCellAt(appColumn, (int) event.getRawX(), (int) event.getRawY());
+            String key = cell == null ? null : String.valueOf(cell.getTag());
+            if (key == null || rangeGestureStartKey == null) return;
+            if (!rangeGestureActive && key.equals(rangeGestureStartKey)) return;
+            rangeGestureActive = true;
+            if (!selectedChapterKeys.isEmpty()) {
+                selectedChapterKeys.clear();
+                refreshChapterSelection();
+            }
+            applyChapterRangePreview(rangeGestureStartKey, key);
+            return;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            rangeGestureCandidate = false;
+            if (rangeGestureActive && rangeGestureChangedKeys != null && !rangeGestureChangedKeys.isEmpty()) {
+                suppressChapterTap = true;
+                handler.postDelayed(() -> suppressChapterTap = false, 550);
+                pendingChapterItem = rangeGestureItem;
+                showChapterUndoPopup();
+            }
+            rangeGestureActive = false;
+            rangeGestureStartKey = null;
+            rangeGestureItem = null;
+            return;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            if (rangeGestureActive) restoreChapterGesturePreview();
+            rangeGestureCandidate = false;
+            rangeGestureActive = false;
+            rangeGestureStartKey = null;
+            rangeGestureItem = null;
+        }
+    }
+
+    private View findChapterCellAt(View view, int x, int y) {
+        if (view == null || view.getVisibility() != View.VISIBLE) return null;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = group.getChildCount() - 1; i >= 0; i--) {
+                View child = group.getChildAt(i);
+                View found = findChapterCellAt(child, x, y);
+                if (found != null) return found;
+            }
+        }
+        Object tag = view.getTag();
+        if (!(tag instanceof String) || chapterPositionForKey((String) tag) < 0) return null;
+        int[] location = new int[2];
+        view.getLocationOnScreen(location);
+        return x >= location[0] && x <= location[0] + view.getWidth()
+                && y >= location[1] && y <= location[1] + view.getHeight() ? view : null;
+    }
+
+    private ArrayList<Integer> orderedChapterPositions() {
+        JSONArray chapters = checklistArray(activeManhwa());
+        ArrayList<Integer> positions = new ArrayList<>();
+        if (chapters == null) return positions;
+        for (int i = 0; i < chapters.length(); i++) if (chapters.optJSONObject(i) != null) positions.add(i);
+        if (animeMode) positions.sort((a, b) -> {
+            JSONObject first = chapters.optJSONObject(a), second = chapters.optJSONObject(b);
+            int season = Integer.compare(animeSeasonNumber(first), animeSeasonNumber(second));
+            if (season != 0) return season;
+            int episode = Integer.compare(animeEpisodeNumber(first, a), animeEpisodeNumber(second, b));
+            return episode != 0 ? episode : Integer.compare(a, b);
+        });
+        else positions.sort((a, b) -> Integer.compare(chapterStorageIndex(chapters.optJSONObject(a), a),
+                chapterStorageIndex(chapters.optJSONObject(b), b)));
+        return positions;
+    }
+
+    private int chapterPositionForKey(String key) {
+        JSONArray chapters = checklistArray(activeManhwa());
+        if (chapters == null || key == null) return -1;
+        for (int i = 0; i < chapters.length(); i++) {
+            JSONObject chapter = chapters.optJSONObject(i);
+            if (chapter != null && key.equals(chapterSelectionKey(chapter, i))) return i;
+        }
+        return -1;
+    }
+
+    private HashMap<String, Integer> captureChapterStates() {
+        HashMap<String, Integer> states = new HashMap<>();
+        JSONArray chapters = checklistArray(activeManhwa());
+        if (chapters == null) return states;
+        for (int i = 0; i < chapters.length(); i++) {
+            JSONObject chapter = chapters.optJSONObject(i);
+            if (chapter != null) states.put(chapterSelectionKey(chapter, i), chapterState(chapter));
+        }
+        return states;
+    }
+
+    private void applyChapterRangePreview(String startKey, String endKey) {
+        ArrayList<Integer> ordered = orderedChapterPositions();
+        JSONArray chapters = checklistArray(activeManhwa());
+        if (chapters == null) return;
+        pendingChapterPreviewStates = new HashMap<>();
+        if (rangeGestureChangedKeys != null) rangeGestureChangedKeys.clear();
+        int start = -1, end = -1;
+        for (int i = 0; i < ordered.size(); i++) {
+            JSONObject chapter = chapters.optJSONObject(ordered.get(i));
+            String key = chapterSelectionKey(chapter, ordered.get(i));
+            if (startKey.equals(key)) start = i;
+            if (endKey.equals(key)) end = i;
+        }
+        if (start < 0 || end < 0) return;
+        int low = Math.min(start, end), high = Math.max(start, end);
+        for (int i = low; i <= high; i++) {
+            int position = ordered.get(i);
+            JSONObject chapter = chapters.optJSONObject(position);
+            String key = chapterSelectionKey(chapter, position);
+            Integer before = rangeGestureOriginalStates == null ? null : rangeGestureOriginalStates.get(key);
+            if (before == null) continue;
+            pendingChapterPreviewStates.put(key, (before + 1) % 3);
+            rangeGestureChangedKeys.add(key);
+        }
+        refreshVisibleChapterCells();
+    }
+
+    private void refreshVisibleChapterCells() {
+        JSONArray chapters = checklistArray(activeManhwa());
+        if (chapters == null) return;
+        for (int i = 0; i < chapters.length(); i++) {
+            JSONObject chapter = chapters.optJSONObject(i);
+            if (chapter == null || appColumn == null) continue;
+            View visible = appColumn.findViewWithTag(chapterSelectionKey(chapter, i));
+            if (!(visible instanceof TextView)) continue;
+            int state = displayedChapterState(chapter, i);
+            int color = state == 2 ? PURPLE : state == 1 ? themeSecondaryColor() : SURFACE;
+            visible.setBackground(roundDrawable(color, state == 0 ? themedStrokeColor(0xFF29242F) : color, 8));
+            ((TextView) visible).setTextColor(state == 0 ? TEXT : contrastOnColor(color));
+        }
+    }
+
+    private void restoreChapterGesturePreview() {
+        pendingChapterPreviewStates = null;
+        pendingChapterItem = null;
+        refreshVisibleChapterCells();
+    }
+
+    private int displayedChapterState(JSONObject chapter, int position) {
+        if (chapter != null && pendingChapterPreviewStates != null) {
+            Integer preview = pendingChapterPreviewStates.get(chapterSelectionKey(chapter, position));
+            if (preview != null) return preview;
+        }
+        return chapterState(chapter);
+    }
+
+    private void commitChapterGesturePreview() {
+        if (pendingChapterPreviewStates == null || pendingChapterPreviewStates.isEmpty()) return;
+        JSONArray chapters = checklistArray(pendingChapterItem);
+        if (chapters != null) for (int i = 0; i < chapters.length(); i++) {
+            JSONObject chapter = chapters.optJSONObject(i);
+            if (chapter == null) continue;
+            Integer state = pendingChapterPreviewStates.get(chapterSelectionKey(chapter, i));
+            if (state != null) {
+                putJson(chapter, "state", state);
+                chapter.remove("done");
+            }
+        }
+        pendingChapterPreviewStates = null;
+        pendingChapterItem = null;
+        refreshVisibleChapterCells();
+        saveChecklistChangeAsync();
+    }
+
+    private void commitPendingChapterChangeNow() {
+        if (chapterCommitRunnable == null) return;
+        handler.removeCallbacks(chapterCommitRunnable);
+        chapterCommitRunnable = null;
+        commitChapterGesturePreview();
+        dismissChapterUndoPopup();
+    }
+
+    private void showChapterUndoPopup() {
+        dismissChapterUndoPopup();
+        LinearLayout bar = new LinearLayout(this);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(16), 0, dp(12), 0);
+        bar.setBackground(roundDrawable(SURFACE_ALT, themedStrokeColor(0xFF40384A), 16));
+        TextView message = text("تغییر ذخیره می‌شود", 14, TEXT);
+        bar.addView(message, new LinearLayout.LayoutParams(0, -1, 1));
+        TextView undo = text("واگرد", 14, PURPLE);
+        undo.setGravity(Gravity.CENTER);
+        undo.setPadding(dp(12), 0, dp(12), 0);
+        undo.setOnClickListener(v -> {
+            if (chapterCommitRunnable != null) handler.removeCallbacks(chapterCommitRunnable);
+            chapterCommitRunnable = null;
+            restoreChapterGesturePreview();
+            dismissChapterUndoPopup();
+        });
+        bar.addView(undo, new LinearLayout.LayoutParams(-2, -1));
+        chapterUndoPopup = new PopupWindow(bar, -1, dp(58), false);
+        chapterUndoPopup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        chapterUndoPopup.setOutsideTouchable(false);
+        chapterUndoPopup.setElevation(dp(8));
+        try { chapterUndoPopup.showAtLocation(systemRoot, Gravity.BOTTOM, dp(12), dp(18)); }
+        catch (Exception ignored) { }
+        chapterCommitRunnable = () -> {
+            chapterCommitRunnable = null;
+            commitChapterGesturePreview();
+            dismissChapterUndoPopup();
+        };
+        handler.postDelayed(chapterCommitRunnable, 5000);
+    }
+
+    private void dismissChapterUndoPopup() {
+        if (chapterUndoPopup != null) {
+            try { if (chapterUndoPopup.isShowing()) chapterUndoPopup.dismiss(); }
+            catch (Exception ignored) { }
+            chapterUndoPopup = null;
+        }
+    }
+
     private final class SwipeRoot extends FrameLayout {
         private float startX, startY, startProgress, lastProgress;
         private boolean gestureCandidate, trackingDrawer, emptyAnimeShelf;
@@ -7163,6 +7405,7 @@ public final class MainActivity extends Activity {
         SwipeRoot(Context context) { super(context); }
 
         @Override public boolean dispatchTouchEvent(MotionEvent event) {
+            handleChapterRangeTouch(event);
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN) {
                 startX = event.getX();
@@ -7351,7 +7594,7 @@ public final class MainActivity extends Activity {
         final JSONObject chapterItem = chapter;
         String key = chapterSelectionKey(chapterItem, position);
         boolean selected = selectedChapterKeys.contains(key);
-        int state = chapterState(chapterItem);
+        int state = displayedChapterState(chapterItem, position);
         String number = chapterCellNumber(chapterItem, position);
         TextView chip = text(number, 13, TEXT);
         chip.setGravity(Gravity.CENTER);
@@ -7371,10 +7614,13 @@ public final class MainActivity extends Activity {
                 : contentUnitLabel() + " " + number;
         chip.setContentDescription(itemDescription + "، " + stateLabel);
         chip.setOnClickListener(v -> {
+            if (suppressChapterTap) { suppressChapterTap = false; return; }
+            commitPendingChapterChangeNow();
             if (!selectedChapterKeys.isEmpty()) toggleChapterSelection(chapterItem, position);
             else toggleChapterDone(position);
         });
         chip.setOnLongClickListener(v -> {
+            commitPendingChapterChangeNow();
             if (!animeMode && selectedChapterKeys.contains(key)) return startReorderDrag(chip, "chapter", key);
             toggleChapterSelection(chapterItem, position);
             return true;
