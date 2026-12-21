@@ -22,6 +22,7 @@ import android.graphics.PixelFormat;
 import android.graphics.RadialGradient;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
@@ -35,15 +36,20 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.LineBackgroundSpan;
+import android.text.Layout;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.view.animation.DecelerateInterpolator;
+import android.view.inputmethod.InputMethodManager;
 import android.content.Context;
 import android.widget.BaseAdapter;
 import android.widget.AbsListView;
@@ -55,6 +61,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.PopupWindow;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Switch;
@@ -64,8 +71,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -82,6 +91,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.concurrent.ExecutorService;
@@ -97,6 +107,7 @@ public final class MainActivity extends Activity {
     private static final int BG_DARK = Color.rgb(9, 9, 9);
     private static final int SURFACE_DARK = Color.rgb(20, 20, 20);
     private static final int SURFACE_ALT_DARK = Color.rgb(17, 17, 17);
+    private static final int BLUE = Color.rgb(90, 169, 255);
     private static final int GREEN = Color.rgb(86, 201, 135);
     private static final int RED = Color.rgb(255, 76, 76);
     private static final int[] FLAT_ACCENT_COLORS = {
@@ -144,7 +155,7 @@ public final class MainActivity extends Activity {
             GradientDrawable.Orientation.TL_BR, GradientDrawable.Orientation.TL_BR
     };
     private static final int BUILTIN_THEME_COUNT = FLAT_ACCENT_COLORS.length + GRADIENT_COLORS.length;
-    private static final String VERSION = "1.4.36";
+    private static final int MAX_GENRE_WEIGHT = 50;
     private static final Pattern CHAPTER_NUMBER_PATTERN = Pattern.compile(
             "(?i)^(?:chapter|ch)?\\s*([0-9]+(?:\\.[0-9]+)?)(?:\\b.*)?$");
     private static final Pattern GENRE_NAME_PATTERN = Pattern.compile("[\\p{L}][\\p{L}\\p{N} '\\u200c&-]*");
@@ -159,6 +170,15 @@ public final class MainActivity extends Activity {
     private int MUTED = Color.rgb(165, 165, 165);
     private boolean lightTheme;
     private int accentIndex;
+
+    private String appVersionName() {
+        try {
+            String versionName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return versionName == null ? "" : versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> activeGenreFilter = new HashSet<>();
@@ -261,7 +281,7 @@ public final class MainActivity extends Activity {
     private String chaptersReturnCollectionId = "manhwas";
     private String activeManhwaId;
     private String activeCollectionId;
-    private final LinkedHashSet<String> itemStatusFilters = new LinkedHashSet<>(java.util.Collections.singletonList("all"));
+    private final LinkedHashSet<String> itemStatusFilters = new LinkedHashSet<>();
     private boolean animeMode;
     private String recommendationMoodGenre = "";
     private String animeRecommendationMoodGenre = "";
@@ -305,13 +325,18 @@ public final class MainActivity extends Activity {
     private LinearLayout detailRatingCard;
     private LinearLayout detailReactionRow;
     private ScrollView settingsScroll;
+    private TextView toastView;
     private FrameLayout splashOverlay;
     private ProgressBar splashProgress;
     private ObjectAnimator splashArtAnimator;
     private ImageView manhwaCoverPreview;
     private String pendingCoverName;
     private String coverDialogOriginalName;
+    private boolean restoringChapterUndo;
+    private boolean lastUndoWasTyping;
+    private long lastUndoAt;
     private long lastBackPressedAt;
+    private int lastUndoEnd = -1;
     private SharedPreferences recommendationState;
     private SharedPreferences animeRecommendationState;
     private OnBackInvokedCallback systemBackCallback;
@@ -332,8 +357,9 @@ public final class MainActivity extends Activity {
         recommendationState = getSharedPreferences("recommendations", MODE_PRIVATE);
         animeRecommendationState = getSharedPreferences("anime_recommendations", MODE_PRIVATE);
         android.content.SharedPreferences appearance = getSharedPreferences("appearance", MODE_PRIVATE);
-        lightTheme = appearance.getBoolean("light", false);
-        accentIndex = Math.max(0, Math.min(themeCount() - 1, appearance.getInt("accent", 0)));
+        lightTheme = appearance.getBoolean("light", true);
+        accentIndex = Math.max(0, Math.min(themeCount() - 1, appearance.getInt("accent", 1)));
+        configureLauncherIcon(appearance.getInt("launcher_icon", 5));
         if (appearance.getBoolean("random_each_launch", false)) {
             String defaultPool = appearance.getBoolean("random_each_launch", false) ? "favorites" : "all";
             List<Integer> choices = "favorites".equals(appearance.getString("random_theme_pool", defaultPool))
@@ -874,6 +900,18 @@ public final class MainActivity extends Activity {
         animeMode = previousMode;
     }
 
+    private void setAnimeMode(boolean anime) {
+        animeMode = anime;
+        activeCollectionId = anime ? "animes" : "manhwas";
+        getSharedPreferences("app_settings", MODE_PRIVATE).edit().putBoolean("anime_mode", anime).apply();
+        getSharedPreferences("app_settings", MODE_PRIVATE).edit()
+                .putString("active_collection_id", activeCollectionId).apply();
+        activeGenreFilter.clear();
+        selectedManhwaIds.clear();
+        selectedTagNames.clear();
+        if (drawerPanel != null) buildDrawer();
+    }
+
     private static final String COLLECTIONS_KEY = "collections";
 
     private JSONArray ensureCollections() {
@@ -1117,10 +1155,12 @@ public final class MainActivity extends Activity {
         EditText name = edit("نام مجموعه", false);
         name.setSingleLine(true);
         name.setText(collection.optString("title", ""));
+        final String[] activityType = {collectionActivityType(collection)};
         TextView positionLabel = text("جایگاه " + formatCount(currentPosition + 1), 14, MUTED);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         form.addView(name, new LinearLayout.LayoutParams(-1, dp(58)));
+        form.addView(activityTypePicker(activityType[0], value -> activityType[0] = value));
         LinearLayout orderRow = new LinearLayout(this);
         orderRow.setGravity(Gravity.CENTER);
         TextView moveUp = text("↑", 22, TEXT);
@@ -1161,6 +1201,7 @@ public final class MainActivity extends Activity {
             if (value.isEmpty()) { name.setError("نام مجموعه را وارد کن"); return; }
             String before = library.toString();
             putJson(collection, "title", value);
+            putJson(collection, "activityType", activityType[0]);
             JSONObject target = collections.optJSONObject(draftPosition[0]);
             if (target != null && !id.equals(target.optString("id")))
                 moveJsonItem(collections, "id", id, target.optString("id"));
@@ -1181,19 +1222,26 @@ public final class MainActivity extends Activity {
     private void showAddCollectionDialog() {
         EditText title = edit("\u0646\u0627\u0645 \u0645\u062c\u0645\u0648\u0639\u0647", false);
         title.setSingleLine(true);
+        final String[] activityType = {""};
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.addView(title, new LinearLayout.LayoutParams(-1, dp(58)));
+        form.addView(activityTypePicker(activityType[0], value -> activityType[0] = value));
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("\u0645\u062c\u0645\u0648\u0639\u0647 \u062c\u062f\u06cc\u062f")
-                .setView(dialogPadding(title))
+                .setView(dialogPadding(form))
                 .setNegativeButton("\u0644\u063a\u0648", null)
                 .setPositiveButton("\u0633\u0627\u062e\u062a\u0646", null).create();
         dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String name = title.getText().toString().trim();
             if (name.isEmpty()) { title.setError("\u0646\u0627\u0645 \u0645\u062c\u0645\u0648\u0639\u0647 \u0631\u0627 \u0648\u0627\u0631\u062f \u06a9\u0646"); return; }
+            if (activityType[0].isEmpty()) { toast("نوع فهرست را انتخاب کنید."); return; }
             String id = "custom_" + java.util.UUID.randomUUID().toString().replace("-", "");
             JSONObject collection = new JSONObject();
             putJson(collection, "id", id);
             putJson(collection, "title", name);
             putJson(collection, "checklistType", "episodes");
+            putJson(collection, "activityType", activityType[0]);
             putJson(collection, "builtin", false);
             JSONArray collections = ensureCollections();
             putJson(collection, "orderIndex", collections.length());
@@ -1205,6 +1253,56 @@ public final class MainActivity extends Activity {
         }));
         dialog.show();
         styleDialogWindow(dialog);
+    }
+
+    private String collectionActivityType(JSONObject collection) {
+        String type = collection == null ? "" : collection.optString("activityType", "");
+        if ("reading".equals(type) || "watching".equals(type)) return type;
+        return collection != null && "manhwas".equals(collection.optString("id"))
+                ? "reading" : "watching";
+    }
+
+    private boolean isReadingCollection() {
+        return "reading".equals(collectionActivityType(findCollection(activeCollectionId)));
+    }
+
+    private LinearLayout activityTypePicker(String selected, java.util.function.Consumer<String> onChanged) {
+        LinearLayout picker = new LinearLayout(this);
+        picker.setOrientation(LinearLayout.VERTICAL);
+        picker.setPadding(0, dp(6), 0, dp(6));
+        TextView label = text("نوع فهرست", 13, MUTED);
+        picker.addView(label, new LinearLayout.LayoutParams(-1, dp(26)));
+        LinearLayout choices = new LinearLayout(this);
+        choices.setGravity(Gravity.CENTER);
+        TextView reading = text("خواندنی", 14, TEXT);
+        TextView watching = text("دیدنی", 14, TEXT);
+        TextView[] buttons = {reading, watching};
+        String[] values = {"reading", "watching"};
+        for (int i = 0; i < buttons.length; i++) {
+            final String value = values[i];
+            TextView button = buttons[i];
+            button.setGravity(Gravity.CENTER);
+            button.setPadding(dp(8), 0, dp(8), 0);
+            button.setOnClickListener(v -> {
+                onChanged.accept(value);
+                updateActivityTypePicker(buttons, values, value);
+            });
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(42), 1);
+            if (i == 0) params.leftMargin = dp(5);
+            choices.addView(button, params);
+        }
+        picker.addView(choices, new LinearLayout.LayoutParams(-1, dp(42)));
+        updateActivityTypePicker(buttons, values, selected);
+        return picker;
+    }
+
+    private void updateActivityTypePicker(TextView[] buttons, String[] values, String selected) {
+        for (int i = 0; i < buttons.length; i++) {
+            boolean active = values[i].equals(selected);
+            buttons[i].setTextColor(active ? contrastOnAccent() : TEXT);
+            buttons[i].setBackground(roundDrawable(active ? PURPLE : SURFACE_ALT,
+                    active ? PURPLE : themedStrokeColor(0xFF40384A), 12));
+        }
     }
 
     private String contentArrayKey() {
@@ -1925,7 +2023,7 @@ public final class MainActivity extends Activity {
 
         View spacer = new View(this);
         drawerPanel.addView(spacer, new LinearLayout.LayoutParams(1, 0, 1));
-        drawerPanel.addView(text("نسخهٔ " + VERSION, 12, MUTED), new LinearLayout.LayoutParams(-1, dp(36)));
+        drawerPanel.addView(text("نسخهٔ " + appVersionName(), 12, MUTED), new LinearLayout.LayoutParams(-1, dp(36)));
     }
 
     private LinearLayout drawerSettingsButton() {
@@ -2102,6 +2200,8 @@ public final class MainActivity extends Activity {
         modes.addView(new View(this), new LinearLayout.LayoutParams(dp(10), 1));
         modes.addView(themeChoice("روشن", lightTheme, true), new LinearLayout.LayoutParams(0, dp(48), 1));
         body.addView(modes, fieldParams());
+        body.addView(textButton("\u0627\u0646\u062a\u062e\u0627\u0628 \u0622\u06cc\u06a9\u0648\u0646 \u0628\u0631\u0646\u0627\u0645\u0647", "image", themeSecondaryColor(),
+                this::showAppIconPicker), fieldParams());
         addPreferenceSwitch(body, "انتخاب تصادفی تم هنگام ورود", "appearance",
                 "random_each_launch", false);
         SharedPreferences appearance = getSharedPreferences("appearance", MODE_PRIVATE);
@@ -2149,6 +2249,63 @@ public final class MainActivity extends Activity {
         body.addView(textButton("افزودن تم جدید", "add", PURPLE, this::showAddThemeDialog), addParams);
         scroll.addView(body);
         appColumn.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+
+    private void showAppIconPicker() {
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(2);
+        grid.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+        grid.setPadding(dp(12), dp(8), dp(12), dp(8));
+        final AlertDialog[] pickerDialog = new AlertDialog[1];
+        int selected = getSharedPreferences("appearance", MODE_PRIVATE).getInt("launcher_icon", 5);
+        for (int i = 1; i <= 6; i++) {
+            final int iconIndex = i;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setGravity(Gravity.CENTER);
+            card.setPadding(dp(8), dp(8), dp(8), dp(8));
+            card.setBackground(roundDrawable(SURFACE, i == selected ? PURPLE : 0xFF40384A, 14));
+            ImageView preview = new ImageView(this);
+            int resource = getResources().getIdentifier("app_icon_ma" + i, "drawable", getPackageName());
+            preview.setImageResource(resource);
+            preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            card.addView(preview, new LinearLayout.LayoutParams(dp(92), dp(92)));
+            TextView label = text("MA " + i, 14, TEXT);
+            label.setGravity(Gravity.CENTER);
+            label.setPadding(0, dp(5), 0, 0);
+            card.addView(label);
+            card.setOnClickListener(v -> {
+                getSharedPreferences("appearance", MODE_PRIVATE).edit().putInt("launcher_icon", iconIndex).apply();
+                configureLauncherIcon(iconIndex);
+                if (pickerDialog[0] != null) pickerDialog[0].dismiss();
+                showThemes();
+                toast("\u0622\u06cc\u06a9\u0648\u0646 \u0628\u0631\u0646\u0627\u0645\u0647 \u062a\u063a\u06cc\u06cc\u0631 \u06a9\u0631\u062f");
+            });
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+            params.width = 0;
+            params.height = dp(132);
+            params.columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f);
+            params.setMargins(dp(4), dp(4), dp(4), dp(4));
+            grid.addView(card, params);
+        }
+        pickerDialog[0] = new AlertDialog.Builder(this)
+                .setTitle("\u0627\u0646\u062a\u062e\u0627\u0628 \u0622\u06cc\u06a9\u0648\u0646 \u0628\u0631\u0646\u0627\u0645\u0647")
+                .setView(grid)
+                .setNegativeButton("\u0628\u0633\u062a\u0646", null)
+                .create();
+        pickerDialog[0].show();
+    }
+
+    private void configureLauncherIcon(int selected) {
+        int safeSelected = Math.max(1, Math.min(6, selected));
+        android.content.pm.PackageManager manager = getPackageManager();
+        for (int i = 1; i <= 6; i++) {
+            android.content.ComponentName alias = new android.content.ComponentName(this, getPackageName() + ".LauncherMa" + i);
+            manager.setComponentEnabledSetting(alias,
+                    i == safeSelected ? android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                            : android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    android.content.pm.PackageManager.DONT_KILL_APP);
+        }
     }
 
     private TextView themeRandomPoolChoice(String label, boolean selected, String pool, boolean enabled) {
@@ -2402,6 +2559,16 @@ public final class MainActivity extends Activity {
 
     private boolean showingAllManhwas() { return "allManhwas".equals(page) || "allAnimes".equals(page); }
 
+    private void showAllManhwas() {
+        setAnimeMode(false);
+        showManhwaShelfPage();
+    }
+
+    private void showAllAnimes() {
+        setAnimeMode(true);
+        showManhwaShelfPage();
+    }
+
     private void openRecommendationSession() {
         loadItemStatusFilters();
         boolean alreadyOpen = animeMode ? "animeRecommendations".equals(page)
@@ -2416,52 +2583,21 @@ public final class MainActivity extends Activity {
 
 
     private void showRecommendationStatusDialog() {
-        String[] values = {"not_started", "in_progress", "finished", "ready", "unwatched", "watched"};
-        String[] labels = new String[values.length];
-        for (int i = 0; i < values.length; i++) labels[i] = itemStatusFilterLabel(values[i]);
         Set<String> draft = new LinkedHashSet<>(itemStatusFilters);
-        draft.remove("all");
         LinearLayout options = new LinearLayout(this);
         options.setOrientation(LinearLayout.VERTICAL);
-        options.setPadding(dp(8), dp(6), dp(8), dp(6));
-        TextView[] cards = new TextView[values.length];
-        for (int i = 0; i < values.length; i++) {
-            final String value = values[i];
-            TextView card = text(labels[i], 15, TEXT);
-            card.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
-            card.setPadding(dp(16), 0, dp(16), 0);
-            cards[i] = card;
-            LinearLayout.LayoutParams row = new LinearLayout.LayoutParams(-1, dp(48));
-            row.topMargin = dp(3); row.bottomMargin = dp(3);
-            options.addView(card, row);
-            card.setOnClickListener(v -> {
-                if (!draft.add(value)) draft.remove(value);
-                for (int j = 0; j < values.length; j++) {
-                    boolean active = draft.contains(values[j]);
-                    cards[j].setText((active ? "✓  " : "") + labels[j]);
-                    cards[j].setTextColor(active ? GREEN : TEXT);
-                    cards[j].setBackground(roundDrawable(active ? 0x223FC77A : SURFACE,
-                            active ? GREEN : themedStrokeColor(0xFF40384A), 13));
-                }
-            });
-        }
-        for (int i = 0; i < values.length; i++) {
-            boolean active = draft.contains(values[i]);
-            cards[i].setText((active ? "✓  " : "") + labels[i]);
-            cards[i].setTextColor(active ? GREEN : TEXT);
-            cards[i].setBackground(roundDrawable(active ? 0x223FC77A : SURFACE,
-                    active ? GREEN : themedStrokeColor(0xFF40384A), 13));
-        }
+        options.setPadding(dp(6), dp(6), dp(6), dp(6));
+        appendStatusFilterControls(options, draft);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("وضعیت موارد پیشنهادی")
+                .setTitle("وضعیت چک‌لیست")
                 .setView(dialogPadding(options))
                 .setNegativeButton("لغو", null)
                 .setPositiveButton("اعمال", null)
                 .create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(button -> {
+            if (!validateStatusFilterSelection(draft)) return;
             itemStatusFilters.clear();
-            if (draft.isEmpty()) itemStatusFilters.add("all");
-            else itemStatusFilters.addAll(draft);
+            itemStatusFilters.addAll(draft);
             saveItemStatusFilters();
             dialog.dismiss();
             showRecommendation();
@@ -2470,6 +2606,92 @@ public final class MainActivity extends Activity {
         styleDialogWindow(dialog);
     }
 
+    private static final String STATUS_UNSEEN = "unseen";
+    private static final String STATUS_READY = "ready_state";
+    private static final String STATUS_DONE = "done_state";
+
+    private int statusFilterMode(Set<String> filters, String status) {
+        if (filters.contains(status + ":all")) return 2;
+        if (filters.contains(status + ":some")) return 1;
+        return 0;
+    }
+
+    private void setStatusFilterMode(Set<String> filters, String status, int mode) {
+        filters.remove(status + ":some");
+        filters.remove(status + ":all");
+        if (mode == 1) filters.add(status + ":some");
+        else if (mode == 2) filters.add(status + ":all");
+    }
+
+    private void appendStatusFilterControls(LinearLayout parent, Set<String> draft) {
+        TextView hint = text("برای هر وضعیت، دکمه را بزن تا حالتش عوض شود", 12, MUTED);
+        hint.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        parent.addView(hint, new LinearLayout.LayoutParams(-1, dp(34)));
+        String[] keys = {STATUS_UNSEEN, STATUS_READY, STATUS_DONE};
+        String[] labels = isReadingCollection()
+                ? new String[]{"خوانده‌نشده", "آمادهٔ خواندن", "خوانده‌شده"}
+                : new String[]{"دیده‌نشده", "دانلودشده و دیده‌نشده", "دیده‌شده"};
+        String[] modeLabels = {"مهم نیست", "حداقل یک مورد", "همه"};
+        for (int i = 0; i < keys.length; i++) {
+            final String key = keys[i];
+            final TextView modeButton = text("", 12, TEXT);
+            TextView stateLabel = text(labels[i], 14, TEXT);
+            stateLabel.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+            modeButton.setGravity(Gravity.CENTER);
+            modeButton.setPadding(dp(8), 0, dp(8), 0);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(10), 0, dp(10), 0);
+            row.setBackground(roundDrawable(SURFACE, themedStrokeColor(0xFF40384A), 13));
+            row.addView(stateLabel, new LinearLayout.LayoutParams(0, dp(48), 1));
+            row.addView(modeButton, new LinearLayout.LayoutParams(dp(120), dp(36)));
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(52));
+            rowParams.topMargin = dp(5);
+            parent.addView(row, rowParams);
+            Runnable refresh = () -> {
+                int mode = statusFilterMode(draft, key);
+                modeButton.setText(modeLabels[mode]);
+                boolean active = mode != 0;
+                modeButton.setTextColor(active ? contrastOnAccent() : MUTED);
+                modeButton.setBackground(roundDrawable(active ? PURPLE : SURFACE_ALT,
+                        active ? PURPLE : themedStrokeColor(0xFF40384A), 18));
+            };
+            row.setOnClickListener(v -> {
+                setStatusFilterMode(draft, key, (statusFilterMode(draft, key) + 1) % 3);
+                refresh.run();
+            });
+            modeButton.setOnClickListener(v -> row.performClick());
+            refresh.run();
+        }
+    }
+
+    private boolean validateStatusFilterSelection(Set<String> filters) {
+        int allCount = 0;
+        int someCount = 0;
+        for (String status : new String[]{STATUS_UNSEEN, STATUS_READY, STATUS_DONE}) {
+            int mode = statusFilterMode(filters, status);
+            if (mode == 2) allCount++;
+            else if (mode == 1) someCount++;
+        }
+        if (allCount > 1) {
+            showStatusFilterWarning("فقط یکی از وضعیت‌ها می‌تواند روی «همه» باشد.");
+            return false;
+        }
+        if (allCount == 1 && someCount > 0) {
+            showStatusFilterWarning("وضعیت «همه» با «حداقل یک مورد» از وضعیت‌های دیگر تداخل دارد.");
+            return false;
+        }
+        return true;
+    }
+
+    private void showStatusFilterWarning(String message) {
+        AlertDialog warning = new AlertDialog.Builder(this)
+                .setMessage(message)
+                .setPositiveButton("باشه", null)
+                .create();
+        warning.show();
+        styleDialogWindow(warning);
+    }
     private void showRecommendation() {
         setPage(animeMode ? "animeRecommendations" : "recommendations");
         appColumn.removeAllViews();
@@ -3006,6 +3228,16 @@ public final class MainActivity extends Activity {
         return true;
     }
 
+    private void confirmDeleteTag(String tag, LinearLayout rows, EditText search) {
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setMessage("ژانر «" + tag + "» از فهرست و موارد مرتبط حذف شود؟")
+                .setNegativeButton("لغو", null)
+                .setPositiveButton("حذف", (ignored, which) -> deleteTag(tag, rows, search))
+                .create();
+        dialog.show();
+        styleDialogWindow(dialog);
+    }
+
     private void deleteTag(String tag, LinearLayout rows, EditText search) {
         String before = library.toString();
         Set<String> oldFavorites = new LinkedHashSet<>(currentFavoriteGenres());
@@ -3520,25 +3752,28 @@ public final class MainActivity extends Activity {
     }
 
     private boolean matchesItemStatusFilterForRecommendation(JSONObject item) {
-        if (itemStatusFilters.isEmpty() || itemStatusFilters.contains("all")) return true;
+        return matchesItemStatusFilters(item, itemStatusFilters);
+    }
+
+    private boolean matchesItemStatusFilters(JSONObject item, Set<String> filters) {
+        if (filters == null || filters.isEmpty()) return true;
         JSONArray list = checklistArray(item);
         int total = list == null ? 0 : list.length();
-        int read = 0, ready = 0, unread = 0;
+        int[] counts = new int[3];
         for (int i = 0; i < total; i++) {
             int state = chapterState(list.optJSONObject(i));
-            if (state == 2) read++; else if (state == 1) ready++; else unread++;
+            counts[Math.max(0, Math.min(2, state))]++;
         }
-        for (String filter : itemStatusFilters) {
-            if ("finished".equals(filter) && total > 0 && read == total) return true;
-            if ("in_progress".equals(filter) && read > 0 && read < total) return true;
-            if ("not_started".equals(filter) && read == 0) return true;
-            if ("ready".equals(filter) && ready > 0) return true;
-            if ("unwatched".equals(filter) && unread > 0) return true;
-            if ("watched".equals(filter) && read > 0) return true;
-            if ("liked".equals(filter) && "liked".equals(item.optString("reaction"))) return true;
-            if ("disliked".equals(filter) && "disliked".equals(item.optString("reaction"))) return true;
+        String[] keys = {STATUS_UNSEEN, STATUS_READY, STATUS_DONE};
+        int[] stateIndexes = {0, 1, 2};
+        for (int i = 0; i < keys.length; i++) {
+            int mode = statusFilterMode(filters, keys[i]);
+            if (mode == 1 && counts[stateIndexes[i]] == 0) return false;
+            if (mode == 2 && (total == 0 || counts[stateIndexes[i]] != total)) return false;
         }
-        return false;
+        if (filters.contains("liked") && !"liked".equals(item.optString("reaction"))) return false;
+        if (filters.contains("disliked") && !"disliked".equals(item.optString("reaction"))) return false;
+        return true;
     }
 
     private boolean containsIgnoreCase(Collection<String> values, String candidate) {
@@ -3684,19 +3919,9 @@ public final class MainActivity extends Activity {
                 return event.getClipDescription() != null
                         && listType.contentEquals(event.getClipDescription().getLabel());
             }
-            if (event.getAction() == android.view.DragEvent.ACTION_DRAG_ENTERED
-                    || event.getAction() == android.view.DragEvent.ACTION_DRAG_LOCATION) {
-                if (listType.equals(activeReorderType) && activeReorderSourceId != null
-                        && !targetId.equals(lastReorderTargetId)
-                        && reorderItems(listType, activeReorderSourceId, targetId)) {
-                    lastReorderTargetId = targetId;
-                    reorderChanged = true;
-                }
-                return true;
-            }
             if (event.getAction() == android.view.DragEvent.ACTION_DROP) {
                 if (listType.equals(activeReorderType) && activeReorderSourceId != null) {
-                    if (!targetId.equals(lastReorderTargetId)
+                    if (!targetId.equals(activeReorderSourceId)
                             && reorderItems(listType, activeReorderSourceId, targetId)) {
                         lastReorderTargetId = targetId;
                         reorderChanged = true;
@@ -3706,6 +3931,10 @@ public final class MainActivity extends Activity {
                 }
                 return false;
             }
+            // Keep the grid stable while dragging; reorder only after the user releases on a target.
+            if (event.getAction() == android.view.DragEvent.ACTION_DRAG_ENTERED
+                    || event.getAction() == android.view.DragEvent.ACTION_DRAG_LOCATION
+                    || event.getAction() == android.view.DragEvent.ACTION_DRAG_EXITED) return true;
             if (event.getAction() == android.view.DragEvent.ACTION_DRAG_ENDED) {
                 if (listType.equals(activeReorderType)) finishReorderSession();
                 return true;
@@ -3884,7 +4113,7 @@ public final class MainActivity extends Activity {
         searchField.setSingleLine(true);
         searchField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
         filters.addView(clearableInput(searchField), new LinearLayout.LayoutParams(0, dp(48), 1));
-        genreFilterButton = iconButton("filter", PURPLE, !activeGenreFilter.isEmpty() || !itemStatusFilters.contains("all"), this::showGenreFilter);
+        genreFilterButton = iconButton("filter", PURPLE, !activeGenreFilter.isEmpty() || !itemStatusFilters.isEmpty(), this::showGenreFilter);
         LinearLayout.LayoutParams fp = new LinearLayout.LayoutParams(dp(48), dp(48)); fp.leftMargin = dp(8);
         filters.addView(genreFilterButton, fp);
         appColumn.addView(filters);
@@ -3900,7 +4129,7 @@ public final class MainActivity extends Activity {
         TextView empty = emptyLabel("هنوز موردی به فهرست اضافه نشده است");
         listFrame.addView(empty, new FrameLayout.LayoutParams(-1, -1)); manhwasGrid.setEmptyView(empty);
         appColumn.addView(listFrame, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView version = text(VERSION, 10, MUTED); version.setGravity(Gravity.CENTER);
+        TextView version = text(appVersionName(), 10, MUTED); version.setGravity(Gravity.CENTER);
         appColumn.addView(version, new LinearLayout.LayoutParams(-1, dp(22)));
         searchField.addTextChangedListener(watcher(() -> { if (manhwaAdapter != null) manhwaAdapter.notifyDataSetChanged(); }));
     }
@@ -4340,14 +4569,9 @@ public final class MainActivity extends Activity {
     private void loadItemStatusFilters() {
         itemStatusFilters.clear();
         String saved = getSharedPreferences("app_settings", MODE_PRIVATE)
-                .getString(itemStatusFilterPreferenceKey(), "all");
+                .getString(itemStatusFilterPreferenceKey(), "");
         if (saved != null) for (String value : saved.split(","))
             if (isValidItemStatusFilter(value.trim())) itemStatusFilters.add(value.trim());
-        if (itemStatusFilters.isEmpty()) itemStatusFilters.add("all");
-        if (itemStatusFilters.contains("all") && itemStatusFilters.size() > 1) {
-            itemStatusFilters.clear();
-            itemStatusFilters.add("all");
-        }
     }
 
     private void saveItemStatusFilters() {
@@ -4357,24 +4581,10 @@ public final class MainActivity extends Activity {
     }
 
     private boolean isValidItemStatusFilter(String value) {
-        return "all".equals(value) || "finished".equals(value)
-                || "in_progress".equals(value) || "not_started".equals(value)
-                || "ready".equals(value) || "unwatched".equals(value) || "watched".equals(value)
+        return (STATUS_UNSEEN + ":some").equals(value) || (STATUS_UNSEEN + ":all").equals(value)
+                || (STATUS_READY + ":some").equals(value) || (STATUS_READY + ":all").equals(value)
+                || (STATUS_DONE + ":some").equals(value) || (STATUS_DONE + ":all").equals(value)
                 || "liked".equals(value) || "disliked".equals(value);
-    }
-
-    private String itemStatusFilterLabel(String value) {
-        switch (value) {
-            case "finished": return "\u067e\u0627\u06cc\u0627\u0646 \u06cc\u0627\u0641\u062a\u0647";
-            case "in_progress": return "\u062f\u0631 \u062d\u0627\u0644 \u062a\u0645\u0627\u0634\u0627";
-            case "not_started": return "\u0634\u0631\u0648\u0639 \u0646\u0634\u062f\u0647";
-            case "ready": return "\u0622\u0645\u0627\u062f\u0647 \u062a\u0645\u0627\u0634\u0627/\u062e\u0648\u0627\u0646\u062f\u0646";
-            case "unwatched": return "\u062d\u062f\u0627\u0642\u0644 \u06cc\u06a9 \u0645\u0648\u0631\u062f \u0646\u062e\u0648\u0627\u0646\u062f\u0647";
-            case "watched": return "\u062d\u062f\u0627\u0642\u0644 \u06cc\u06a9 \u0645\u0648\u0631\u062f \u062f\u06cc\u062f\u0647\u200c\u0634\u062f\u0647";
-            case "liked": return "\u067e\u0633\u0646\u062f\u06cc\u062f\u0647";
-            case "disliked": return "\u0631\u0647\u0627\u0634\u062f\u0647";
-            default: return "\u0647\u0645\u0647";
-        }
     }
 
     private void showReactionShelf(String reaction) {
@@ -5172,6 +5382,17 @@ public final class MainActivity extends Activity {
                 used.add(next++);
             }
         }
+    }
+
+    private int chapterInsertionIndex(JSONArray chapters, String newLabel) {
+        BigDecimal number = chapterNumber(newLabel);
+        if (number == null) return chapters.length();
+        for (int i = 0; i < chapters.length(); i++) {
+            JSONObject chapter = chapters.optJSONObject(i);
+            BigDecimal existing = chapterNumber(chapter == null ? "" : chapter.optString("title"));
+            if (existing != null && existing.compareTo(number) > 0) return i;
+        }
+        return chapters.length();
     }
 
     private BigDecimal chapterNumber(String label) {
@@ -6467,14 +6688,21 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(8), dp(4), dp(8), dp(4));
-        EditText search = edit("\u062c\u0633\u062a\u062c\u0648\u06cc \u0698\u0627\u0646\u0631\u0647\u0627", false);
+        EditText search = edit("جستجوی ژانرها", false);
         search.setSingleLine(true);
         box.addView(clearableInput(search), fieldParams());
-        GenreCloud cloud = new GenreCloud(this);
         Set<String> selectedGenres = new HashSet<>(activeGenreFilter);
         Set<String> selectedStatuses = new LinkedHashSet<>(itemStatusFilters);
-        Runnable render = () -> cloud.showFilterCards(allGenres(), selectedGenres, selectedStatuses,
-                search.getText().toString());
+        LinearLayout statusControls = new LinearLayout(this);
+        statusControls.setOrientation(LinearLayout.VERTICAL);
+        statusControls.setPadding(0, dp(4), 0, dp(8));
+        appendStatusFilterControls(statusControls, selectedStatuses);
+        box.addView(statusControls);
+        TextView genreHeading = text("ژانرها", 14, MUTED);
+        genreHeading.setGravity(Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        box.addView(genreHeading, new LinearLayout.LayoutParams(-1, dp(34)));
+        GenreCloud cloud = new GenreCloud(this);
+        Runnable render = () -> cloud.showGenres(allGenres(), selectedGenres, search.getText().toString());
         render.run();
         search.addTextChangedListener(watcher(render));
         box.addView(cloud);
@@ -6483,26 +6711,22 @@ public final class MainActivity extends Activity {
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.addView(box);
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("\u0641\u06cc\u0644\u062a\u0631")
+                .setTitle("فیلتر")
                 .setView(dialogPadding(scroll))
-                .setNegativeButton("\u0644\u063a\u0648", null)
-                .setPositiveButton("\u0627\u0639\u0645\u0627\u0644", null)
+                .setNegativeButton("لغو", null)
+                .setPositiveButton("اعمال", null)
                 .create();
         dialog.setOnShowListener(v -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(b -> {
+            if (!validateStatusFilterSelection(selectedStatuses)) return;
             activeGenreFilter.clear();
             activeGenreFilter.addAll(selectedGenres);
             itemStatusFilters.clear();
             itemStatusFilters.addAll(selectedStatuses);
-            if (itemStatusFilters.isEmpty()) itemStatusFilters.add("all");
-            if (itemStatusFilters.size() == 1 && itemStatusFilters.contains("all")) {
-            } else {
-                itemStatusFilters.remove("all");
-                    }
             saveItemStatusFilters();
             dialog.dismiss();
             if (genreFilterButton != null) {
                 styleIconButton(genreFilterButton,
-                        !activeGenreFilter.isEmpty() || !itemStatusFilters.contains("all"));
+                        !activeGenreFilter.isEmpty() || !itemStatusFilters.isEmpty());
             }
             if (manhwaAdapter != null) manhwaAdapter.notifyDataSetChanged();
             if (afterApply != null) afterApply.run();
@@ -6510,7 +6734,6 @@ public final class MainActivity extends Activity {
         dialog.show();
         styleDialogWindow(dialog);
     }
-
     private JSONObject newChapter() {
         JSONObject chapter = new JSONObject();
         try { chapter.put("state", 0); }
@@ -6570,6 +6793,20 @@ public final class MainActivity extends Activity {
         super.onBackPressed();
     }
 
+    private void showManhwaShelfForPage(String target) {
+        JSONObject collection = findCollection(manhwaInfoReturnCollectionId);
+        if (collection != null) {
+            activeCollectionId = collection.optString("id");
+            animeMode = "episodes".equals(collection.optString("checklistType"));
+            getSharedPreferences("app_settings", MODE_PRIVATE).edit()
+                    .putString("active_collection_id", activeCollectionId)
+                    .putBoolean("anime_mode", animeMode).apply();
+        } else if ("allAnimes".equals(target) || "animeRecommendations".equals(target)) setAnimeMode(true);
+        else setAnimeMode(false);
+        if ("recommendations".equals(target) || "animeRecommendations".equals(target)) showRecommendation();
+        else showDashboard();
+    }
+
     @Override public void onBackPressed() { handleBack(); }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -6579,11 +6816,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         itemStatusFilters.clear();
-        itemStatusFilters.add("all");
         android.content.SharedPreferences preferences = getSharedPreferences("app_settings", MODE_PRIVATE);
         android.content.SharedPreferences.Editor editor = preferences.edit();
         for (String key : preferences.getAll().keySet()) {
-            if (key.startsWith("item_status_filter_")) editor.putString(key, "all");
+            if (key.startsWith("item_status_filter_")) editor.putString(key, "");
         }
         editor.apply();
         super.onStop();
@@ -6663,6 +6899,13 @@ public final class MainActivity extends Activity {
         applyPressScale(button);
         if (action != null) button.setOnClickListener(v -> action.run());
         return button;
+    }
+
+    private FrameLayout weightedIconButton(String icon, Runnable action) {
+        FrameLayout holder = new FrameLayout(this);
+        holder.addView(iconButton(icon, PURPLE, false, action),
+                new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.CENTER));
+        return holder;
     }
 
     private void styleIconButton(FrameLayout button, boolean selected) {
@@ -7024,29 +7267,8 @@ public final class MainActivity extends Activity {
         }
 
         private boolean matchesItemStatusFilter(JSONObject item) {
-            if (itemStatusFilters.isEmpty() || itemStatusFilters.contains("all")) return true;
-            JSONArray chapters = checklistArray(item);
-            int total = chapters == null ? 0 : chapters.length();
-            int read = 0, ready = 0, unread = 0;
-            for (int i = 0; i < total; i++) {
-                int state = chapterState(chapters.optJSONObject(i));
-                if (state == 2) read++;
-                else if (state == 1) ready++;
-                else unread++;
-            }
-            for (String filter : itemStatusFilters) {
-                if ("finished".equals(filter) && total > 0 && read == total) return true;
-                if ("in_progress".equals(filter) && read > 0 && read < total) return true;
-                if ("not_started".equals(filter) && read == 0) return true;
-                if ("ready".equals(filter) && ready > 0) return true;
-                if ("unwatched".equals(filter) && unread > 0) return true;
-                if ("watched".equals(filter) && read > 0) return true;
-                if ("liked".equals(filter) && "liked".equals(item.optString("reaction"))) return true;
-                if ("disliked".equals(filter) && "disliked".equals(item.optString("reaction"))) return true;
-            }
-            return false;
+            return matchesItemStatusFilters(item, itemStatusFilters);
         }
-
         JSONObject getManhwa(int position) { return visible().get(position); }
         @Override public int getCount() { return visible().size(); }
         @Override public Object getItem(int position) { return getManhwa(position); }
@@ -7183,74 +7405,6 @@ public final class MainActivity extends Activity {
 
     private final class GenreCloud extends ViewGroup {
         GenreCloud(Context context) { super(context); setLayoutDirection(View.LAYOUT_DIRECTION_RTL); }
-
-        private void refreshFilterCardStyles(Set<String> selectedGenres, Set<String> selectedStatuses) {
-            for (int i = 0; i < getChildCount(); i++) {
-                View child = getChildAt(i);
-                Object tag = child.getTag();
-                if (!(child instanceof TextView) || !(tag instanceof String)) continue;
-                String key = (String) tag;
-                boolean active;
-                if (key.startsWith("status:")) {
-                    String value = key.substring("status:".length());
-                    active = selectedStatuses.contains(value)
-                            || ("all".equals(value) && selectedStatuses.isEmpty());
-                } else if (key.startsWith("genre:")) {
-                    active = selectedGenres.contains(key.substring("genre:".length()));
-                } else continue;
-                TextView chip = (TextView) child;
-                chip.setTextColor(active ? contrastOnAccent() : TEXT);
-                chip.setBackground(roundDrawable(active ? PURPLE : SURFACE_ALT,
-                        active ? PURPLE : 0xFF40384A, 18));
-            }
-        }
-
-        void showFilterCards(JSONArray genres, Set<String> selectedGenres,
-                             Set<String> selectedStatuses, String query) {
-            removeAllViews();
-            String[] statuses = {"all", "not_started", "in_progress", "finished", "ready", "unwatched", "watched"};
-            for (String status : statuses) {
-                boolean active = selectedStatuses.contains(status)
-                        || ("all".equals(status) && selectedStatuses.isEmpty());
-                TextView chip = text(itemStatusFilterLabel(status), 13,
-                        active ? contrastOnAccent() : TEXT);
-                chip.setTag("status:" + status);
-                chip.setGravity(Gravity.CENTER);
-                chip.setPadding(dp(14), 0, dp(14), 0);
-                chip.setBackground(roundDrawable(active ? PURPLE : SURFACE_ALT,
-                        active ? PURPLE : 0xFF40384A, 18));
-                chip.setOnClickListener(v -> {
-                    if ("all".equals(status)) {
-                        selectedStatuses.clear();
-                        selectedStatuses.add("all");
-                    } else {
-                        selectedStatuses.remove("all");
-                        if (!selectedStatuses.add(status)) selectedStatuses.remove(status);
-                        if (selectedStatuses.isEmpty()) selectedStatuses.add("all");
-                    }
-                    refreshFilterCardStyles(selectedGenres, selectedStatuses);
-                });
-                addView(chip, new MarginLayoutParams(-2, dp(38)));
-            }
-            String q = englishDigits(query.trim()).toLowerCase(Locale.ROOT);
-            for (int i = 0; i < genres.length(); i++) {
-                String genre = genres.optString(i);
-                if (!genre.toLowerCase(Locale.ROOT).contains(q)) continue;
-                boolean active = selectedGenres.contains(genre);
-                TextView chip = text(genre, 13, active ? contrastOnAccent() : TEXT);
-                chip.setTag("genre:" + genre);
-                chip.setGravity(Gravity.CENTER);
-                chip.setPadding(dp(14), 0, dp(14), 0);
-                chip.setBackground(roundDrawable(active ? PURPLE : SURFACE_ALT,
-                        active ? PURPLE : 0xFF40384A, 18));
-                chip.setOnClickListener(v -> {
-                    if (!selectedGenres.add(genre)) selectedGenres.remove(genre);
-                    refreshFilterCardStyles(selectedGenres, selectedStatuses);
-                });
-                addView(chip, new MarginLayoutParams(-2, dp(38)));
-            }
-            requestLayout();
-        }
 
         void showGenres(JSONArray genres, Set<String> selected, String query) {
             removeAllViews(); String q = englishDigits(query.trim()).toLowerCase(Locale.ROOT);
