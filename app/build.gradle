@@ -14,8 +14,8 @@ android {
         applicationId 'com.mhkprog.manhwareader'
         minSdk 23
         targetSdk 36
-        versionCode 178
-        versionName '1.4.44'
+        versionCode 179
+        versionName '1.4.45'
     }
 
     compileOptions {
